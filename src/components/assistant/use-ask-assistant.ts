@@ -2,7 +2,7 @@
 
 import { useCallback, useSyncExternalStore } from "react"
 import { useI18n } from "@/i18n/use-i18n"
-import { appStore, appendChatMessage, currentWorkspaceId } from "@/lib/app-store"
+import { appStore, appendChatMessage, workspaceToken } from "@/lib/app-store"
 import { generateReply } from "@/lib/assistant"
 
 /* Tiny in-memory flag for the "thinking…" indicator. */
@@ -23,15 +23,17 @@ export function useAskAssistant() {
   const { t, locale } = useI18n()
   return useCallback(
     (text: string) => {
-      const workspaceId = currentWorkspaceId()
-      appendChatMessage("user", text, workspaceId)
+      // Bound to the open workspace: a reply after a switch or reset is dropped.
+      const token = workspaceToken()
+      appendChatMessage("user", text, token)
       pending += 1
       emit()
       // Small delay so the exchange feels conversational.
       setTimeout(() => {
-        const reply = generateReply(text, appStore.getSnapshot(), new Date(), locale, t)
-        // Dropped if the demo was reset meanwhile (in this or another tab).
-        appendChatMessage("assistant", reply, workspaceId)
+        const data = appStore.getSnapshot()
+        if (data && workspaceToken() === token) {
+          appendChatMessage("assistant", generateReply(text, data, new Date(), locale, t), token)
+        }
         pending = Math.max(0, pending - 1)
         emit()
       }, 650 + Math.random() * 400)

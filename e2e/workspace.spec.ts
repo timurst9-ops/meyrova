@@ -1,28 +1,57 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type BrowserContext, type Page } from "@playwright/test"
 
-const WORKSPACE_KEY = "meyrova:workspace"
-const LEGACY_KEY = "meyrova:data"
+/*
+ * Real Edge, real IndexedDB, real tabs.
+ * Pages of one context = tabs of one browser profile; contexts = profiles.
+ */
 
-type Envelope = {
-  workspaceId: string
+type Task = { id: string; title: string; completed: boolean }
+type Record = {
+  id: string
+  name: string
   revision: number
-  dataVersion: number
-  origin: unknown
-  lineage: string[]
-  data: {
-    tasks: { title: string; completed: boolean }[]
-    accounts: { id: string }[]
-    profile: { name: string }
-  }
+  origin: string
+  data: { tasks: Task[]; accounts: { id: string }[]; profile: { name: string }; transactions: unknown[] }
 }
 
-const envelope = (page: Page) =>
-  page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), WORKSPACE_KEY) as Promise<Envelope>
+/** Reads the whole database of the page's browser profile. */
+function readDb(page: Page): Promise<{ workspaces: Record[]; backups: { reason: string; workspaceId: string }[] }> {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const open = indexedDB.open("meyrova")
+        // Never create the database from the test: that is the app’s job.
+        open.onupgradeneeded = () => open.transaction?.abort()
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const db = open.result
+          const tx = db.transaction(["workspaces", "backups"], "readonly")
+          const ws = tx.objectStore("workspaces").getAll()
+          const bk = tx.objectStore("backups").getAll()
+          tx.oncomplete = () => {
+            db.close()
+            resolve({ workspaces: ws.result, backups: bk.result })
+          }
+        }
+      }),
+  )
+}
+
+const sessionWorkspace = (page: Page) => page.evaluate(() => sessionStorage.getItem("meyrova:session-workspace"))
 
 async function openApp(page: Page, path = "/") {
   await page.goto(path)
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
-  await page.locator('[role="checkbox"]').first().waitFor()
+  if (path === "/") await page.locator('[role="checkbox"]').first().waitFor()
+  if (path === "/settings") await page.locator("#workspaces code").waitFor()
+}
+
+/** A same-origin page without the app, to prepare storage before the app runs. */
+async function blankPage(context: BrowserContext): Promise<Page> {
+  const page = await context.newPage()
+  await page.route("**/__blank", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>blank</title>" }))
+  await page.goto("/__blank")
+  return page
 }
 
 const openTaskTitles = (page: Page) =>
@@ -30,14 +59,14 @@ const openTaskTitles = (page: Page) =>
     els.map((el) => (el.getAttribute("aria-label") ?? "").replace(/^.*«(.*)».*$/, "$1")),
   )
 
-test("two tabs completing different tasks at the same moment keep both changes", async ({ context }) => {
+test("C: two tabs of one workspace writing at the same moment keep both changes", async ({ context }) => {
   const a = await context.newPage()
   const b = await context.newPage()
   await openApp(a)
   await openApp(b)
   const [first, second] = await openTaskTitles(a)
 
-  // B clicks as soon as A announces its click: before B receives A's storage event.
+  // B clicks as soon as A announces its click, before any sync can reach B.
   await b.evaluate(() => {
     new BroadcastChannel("race").onmessage = () =>
       (document.querySelectorAll('[role="checkbox"][aria-checked="false"]')[1] as HTMLElement).click()
@@ -49,68 +78,50 @@ test("two tabs completing different tasks at the same moment keep both changes",
 
   await expect
     .poll(async () => {
-      const tasks = (await envelope(a)).data.tasks
-      return [first, second].map((title) => tasks.find((t) => t.title === title)?.completed)
+      const [ws] = (await readDb(a)).workspaces
+      return [first, second].map((title) => ws.data.tasks.find((t) => t.title === title)?.completed)
     })
     .toEqual([true, true])
-  // Both tabs converge on the same document.
   await expect.poll(async () => (await openTaskTitles(b)).includes(first)).toBe(false)
   await expect.poll(async () => (await openTaskTitles(a)).includes(second)).toBe(false)
 })
 
-test("a write from another tab is not lost when this tab missed the storage event", async ({ page }) => {
-  await openApp(page)
-  // Another tab adds an account; no storage event reaches this page (same-page write).
-  await page.evaluate((key) => {
-    const env = JSON.parse(localStorage.getItem(key)!)
-    env.data.accounts.push({ id: "acc_other_tab", name: "Other tab", type: "cash", currency: "UZS", openingBalance: 0, createdAt: new Date().toISOString() })
-    env.revision += 1
-    env.lineage.push("write-from-other-tab")
-    localStorage.setItem(key, JSON.stringify(env))
-  }, WORKSPACE_KEY)
-
-  await page.locator('[role="checkbox"][aria-checked="false"]').first().click()
-  await expect.poll(async () => (await envelope(page)).data.accounts.some((a) => a.id === "acc_other_tab")).toBe(true)
-})
-
-test("an old-version tab writing the legacy key cannot overwrite the workspace", async ({ context }) => {
-  const app = await context.newPage()
-  const oldTab = await context.newPage()
-  await openApp(app)
-  const before = await envelope(app)
-
-  // Simulates a Phase 1 tab: it keeps writing its own seed to the legacy key.
-  await oldTab.goto("/not-a-page-legacy-tab")
-  await oldTab.evaluate((key) => {
-    for (let i = 0; i < 20; i++) localStorage.setItem(key, JSON.stringify({ version: 1, profile: { name: `old ${i}` }, tasks: [], transactions: [], events: [], notifications: [], chat: [] }))
-  }, LEGACY_KEY)
-
-  await app.locator('[role="checkbox"][aria-checked="false"]').first().click()
-  const after = await envelope(app)
-  expect(after.workspaceId).toBe(before.workspaceId)
-  expect(after.data.profile.name).toBe(before.data.profile.name)
-  expect(after.data.accounts).toHaveLength(before.data.accounts.length)
-  await expect(app.getByRole("heading", { level: 1 })).toContainText(before.data.profile.name)
-})
-
-test("reset in one tab closes a form open in another tab", async ({ context }) => {
+test("B: two tabs can show different workspaces without switching each other", async ({ context }) => {
   const a = await context.newPage()
   const b = await context.newPage()
-  await openApp(a)
+  await openApp(a, "/settings")
   await openApp(b)
-  const oldId = (await envelope(a)).workspaceId
+  const firstId = await sessionWorkspace(b)
 
-  await b.getByRole("button", { name: "Новая задача" }).click()
-  await expect(b.getByRole("dialog")).toBeVisible()
+  // A creates and opens a new workspace.
+  await a.getByRole("button", { name: "Новое пространство" }).click()
+  await a.getByLabel("Название").fill("Семья")
+  await a.getByRole("dialog").getByRole("button", { name: "Новое пространство" }).click()
+  await expect(a.getByText("Создано пространство «Семья»")).toBeVisible()
+  await expect(a.getByText("Семья", { exact: true }).first()).toBeVisible()
+  const secondId = await sessionWorkspace(a)
+  expect(secondId).not.toBe(firstId)
 
-  await a.getByRole("button", { name: "Сбросить демо" }).click()
-  await a.getByRole("dialog").getByRole("button", { name: "Сбросить демо-данные" }).click()
+  // A changes its workspace; B still shows (and edits) the first one.
+  await openApp(a)
+  const [titleInSecond] = await openTaskTitles(a)
+  await a.locator('[role="checkbox"][aria-checked="false"]').first().click()
+  await expect.poll(async () => (await readDb(a)).workspaces.find((w) => w.id === secondId)?.data.tasks.find((t) => t.title === titleInSecond)?.completed).toBe(true)
 
-  await expect.poll(async () => (await envelope(a)).workspaceId).not.toBe(oldId)
-  await expect(b.getByRole("dialog")).toBeHidden()
+  await b.reload()
+  await openApp(b)
+  expect(await sessionWorkspace(b)).toBe(firstId)
+  expect(await openTaskTitles(b)).toContain(titleInSecond)
+  const first = (await readDb(b)).workspaces.find((w) => w.id === firstId)!
+  expect(first.data.tasks.find((t) => t.title === titleInSecond)?.completed).toBe(false)
+
+  // A new tab opens the workspace used last.
+  const c = await context.newPage()
+  await openApp(c)
+  expect(await sessionWorkspace(c)).toBe(secondId)
 })
 
-test("separate browser profiles have isolated workspaces", async ({ browser }) => {
+test("A: separate browser profiles have separate workspaces", async ({ browser }) => {
   const one = await browser.newContext({ locale: "ru-RU" })
   const two = await browser.newContext({ locale: "ru-RU" })
   const p1 = await one.newPage()
@@ -119,65 +130,151 @@ test("separate browser profiles have isolated workspaces", async ({ browser }) =
   await openApp(p2)
   const [title] = await openTaskTitles(p1)
   await p1.locator('[role="checkbox"][aria-checked="false"]').first().click()
+  await expect.poll(async () => (await readDb(p1)).workspaces[0].data.tasks.find((t) => t.title === title)?.completed).toBe(true)
 
-  expect((await envelope(p1)).workspaceId).not.toBe((await envelope(p2)).workspaceId)
-  await p2.reload()
-  await openApp(p2)
-  expect((await envelope(p2)).data.tasks.find((t) => t.title === title)?.completed).toBe(false)
+  const db2 = await readDb(p2)
+  expect(db2.workspaces).toHaveLength(1)
+  expect(db2.workspaces[0].id).not.toBe((await readDb(p1)).workspaces[0].id)
+  expect(db2.workspaces[0].data.tasks.find((t) => t.title === title)?.completed).toBe(false)
   await one.close()
   await two.close()
 })
 
-test("Phase 1 data is migrated once on first load, with a backup", async ({ page }) => {
-  await openApp(page)
-  await page.evaluate(
-    ({ ws, legacy }) => {
-      const env = JSON.parse(localStorage.getItem(ws)!)
-      const d = env.data
-      const v1 = {
-        ...d,
-        version: 1,
-        profile: { ...d.profile, name: "Тимур" },
-        transactions: d.transactions
-          .filter((t: { type: string }) => t.type !== "transfer")
-          .map((t: Record<string, unknown>) => {
-            const legacy = { ...t }
-            delete legacy.accountId
-            delete legacy.toAccountId
-            return legacy
-          }),
-      }
-      delete v1.accounts
-      delete v1.budgets
-      localStorage.clear()
-      localStorage.setItem(legacy, JSON.stringify(v1))
-    },
-    { ws: WORKSPACE_KEY, legacy: LEGACY_KEY },
-  )
-  await openApp(page)
-  const env = await envelope(page)
-  expect(env.origin).toBe(1)
-  expect(env.data.profile.name).toBe("Тимур")
-  expect(env.data.accounts.map((a) => a.id)).toEqual(["acc_main"])
-  const backups = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("meyrova:backup:")))
-  expect(backups).toHaveLength(1)
+test("switching from the profile menu confirms it and never mixes data", async ({ page }) => {
+  await openApp(page, "/settings")
+  await page.getByRole("button", { name: "Новое пространство" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Новое пространство" }).click()
+  await expect(page.getByText("Создано пространство «Демо-пространство 2»")).toBeVisible()
 
-  await page.reload()
-  await openApp(page)
-  expect((await envelope(page)).workspaceId).toBe(env.workspaceId) // not imported twice
+  await page.getByRole("button", { name: "Демо-профиль" }).first().click()
+  await page.getByRole("menuitem", { name: "Пространства" }).click()
+  await page.getByRole("menuitemradio", { name: "Демо-пространство 1" }).click()
+  await expect(page.getByText("Открыто пространство «Демо-пространство 1»")).toBeVisible()
+  await expect(page.getByText("Демо-пространство 1", { exact: true }).first()).toBeVisible()
 })
 
-test("data from a newer app version makes the tab read-only instead of overwriting it", async ({ page }) => {
+test("reset in one tab resets only that workspace and closes forms in other tabs", async ({ context }) => {
+  const a = await context.newPage()
+  const b = await context.newPage()
+  await openApp(a)
+  await openApp(b)
+  const before = (await readDb(a)).workspaces[0]
+
+  await b.getByRole("button", { name: "Новая задача" }).first().click()
+  await expect(b.getByRole("dialog")).toBeVisible()
+
+  await a.getByRole("button", { name: "Сбросить демо" }).click()
+  await a.getByRole("dialog").getByRole("button", { name: "Сбросить демо-данные" }).click()
+  await expect(a.getByText(/Пространство «.*» сброшено/)).toBeVisible()
+
+  await expect(b.getByRole("dialog")).toBeHidden()
+  const after = await readDb(a)
+  expect(after.workspaces).toHaveLength(1)
+  expect(after.workspaces[0].id).toBe(before.id)
+  expect(after.workspaces[0].origin).toBe("reset")
+  expect(after.backups.map((x) => x.reason)).toContain("before-reset")
+})
+
+test("deleting a workspace needs confirmation and leaves the others intact", async ({ page }) => {
+  await openApp(page, "/settings")
+  const keep = (await readDb(page)).workspaces[0]
+  await page.getByRole("button", { name: "Новое пространство" }).click()
+  await page.getByLabel("Название").fill("Удаляемое")
+  await page.getByRole("dialog").getByRole("button", { name: "Новое пространство" }).click()
+  await expect(page.getByText("Создано пространство «Удаляемое»")).toBeVisible()
+
+  // The only-workspace guard is off now; cancel first, then confirm.
+  await page.getByRole("button", { name: "Удалить: Удаляемое" }).click()
+  await expect(page.getByRole("dialog")).toContainText("Удалить «Удаляемое»?")
+  await page.getByRole("dialog").getByRole("button", { name: "Отмена" }).click()
+  expect((await readDb(page)).workspaces).toHaveLength(2)
+
+  await page.getByRole("button", { name: "Удалить: Удаляемое" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Удалить пространство" }).click()
+  await expect(page.getByText("Пространство «Удаляемое» удалено")).toBeVisible()
+  const db = await readDb(page)
+  expect(db.workspaces.map((w) => w.id)).toEqual([keep.id])
+  expect(db.workspaces[0].revision).toBe(keep.revision)
+  await expect(page.getByRole("button", { name: `Удалить: ${keep.name}` })).toBeDisabled()
+})
+
+test("Phase 1 data in meyrova:data is migrated once, with a backup, and the old key is kept", async ({ browser }) => {
+  // Build a realistic Phase 1 document from a fresh demo.
+  const scratch = await browser.newContext({ locale: "ru-RU" })
+  const sp = await scratch.newPage()
+  await openApp(sp)
+  const seed = (await readDb(sp)).workspaces[0].data as unknown as globalThis.Record<string, unknown>
+  await scratch.close()
+  const v1 = {
+    ...seed,
+    version: 1,
+    profile: { ...(seed.profile as object), name: "Тимур" },
+    transactions: (seed.transactions as globalThis.Record<string, unknown>[])
+      .filter((t) => t.type !== "transfer")
+      .map((t) => {
+        const legacy = { ...t }
+        delete legacy.accountId
+        delete legacy.toAccountId
+        return legacy
+      }),
+  } as globalThis.Record<string, unknown>
+  delete v1.accounts
+  delete v1.budgets
+
+  const context = await browser.newContext({ locale: "ru-RU" })
+  const setup = await blankPage(context)
+  await setup.evaluate((doc) => localStorage.setItem("meyrova:data", doc), JSON.stringify(v1))
+  await setup.close()
+
+  const page = await context.newPage()
   await openApp(page)
-  const newer = await page.evaluate((key) => {
-    const env = JSON.parse(localStorage.getItem(key)!)
-    env.dataVersion = 99
-    const raw = JSON.stringify(env)
-    localStorage.setItem(key, raw)
-    return raw
-  }, WORKSPACE_KEY)
-  await page.reload()
-  await expect(page.getByRole("alert").filter({ hasText: "более новая версия" })).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Тимур")
+  let db = await readDb(page)
+  expect(db.workspaces).toHaveLength(1)
+  const [ws] = db.workspaces
+  expect(ws.origin).toBe("legacy-v1")
+  expect(ws.data.accounts.map((a) => a.id)).toEqual(["acc_main"])
+  expect(ws.data.tasks).toHaveLength((v1.tasks as unknown[]).length)
+  expect(ws.data.transactions).toHaveLength((v1.transactions as unknown[]).length)
+  expect(db.backups.map((b) => b.reason)).toEqual(["legacy"])
+  expect(await page.evaluate(() => localStorage.getItem("meyrova:data"))).not.toBeNull()
+
+  // A change after the import survives reloads; nothing is imported twice.
+  const [title] = await openTaskTitles(page)
   await page.locator('[role="checkbox"][aria-checked="false"]').first().click()
-  expect(await page.evaluate((key) => localStorage.getItem(key), WORKSPACE_KEY)).toBe(newer)
+  await expect.poll(async () => (await readDb(page)).workspaces[0].data.tasks.find((t) => t.title === title)?.completed).toBe(true)
+  await page.reload()
+  await openApp(page)
+  db = await readDb(page)
+  expect(db.workspaces).toHaveLength(1)
+  expect(db.workspaces[0].id).toBe(ws.id)
+  expect(db.workspaces[0].data.tasks.find((t) => t.title === title)?.completed).toBe(true)
+  expect(db.backups).toHaveLength(1)
+  await context.close()
+})
+
+test("a newer app version opening the database makes older tabs read-only", async ({ context }) => {
+  const app = await context.newPage()
+  await openApp(app)
+  const before = (await readDb(app)).workspaces[0]
+
+  // Simulate a newer deploy upgrading the database in another tab.
+  const newer = await blankPage(context)
+  await newer.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("meyrova", 2)
+        open.onsuccess = () => {
+          open.result.close()
+          resolve()
+        }
+        open.onerror = () => reject(open.error)
+      }),
+  )
+  await expect(app.getByRole("alert").filter({ hasText: "более новая версия" })).toBeVisible()
+
+  await app.reload()
+  await expect(app.getByRole("alert").filter({ hasText: "более новая версия" })).toBeVisible()
+  const after = (await readDb(newer)).workspaces[0]
+  expect(after.revision).toBe(before.revision)
 })

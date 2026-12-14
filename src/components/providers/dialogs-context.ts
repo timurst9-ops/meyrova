@@ -1,6 +1,7 @@
 "use client"
 
 import { createContext, useContext } from "react"
+import type { WorkspaceInfo } from "@/lib/workspace/store"
 import type { Account, EntryType, ExpenseCategory, Transaction } from "@/types"
 
 export type DialogRequest =
@@ -13,6 +14,8 @@ export type DialogRequest =
   | { type: "monthlyBudget" }
   | { type: "event" }
   | { type: "reset" }
+  | { type: "workspaceName"; workspace?: WorkspaceInfo }
+  | { type: "workspaceDelete"; workspace: WorkspaceInfo }
 
 export interface DialogsContextValue {
   openDialog: (request: DialogRequest) => void

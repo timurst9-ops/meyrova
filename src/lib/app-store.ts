@@ -1,5 +1,6 @@
 import { DATA_VERSION, createDemoData } from "@/data/demo-data"
 import { importLegacyAppData, migrateAppData } from "@/data/migrations"
+import { createTranslator } from "@/i18n"
 import { localeStore } from "@/i18n/locale-store"
 import type {
   Account,
@@ -9,6 +10,7 @@ import type {
   CategoryBudget,
   ChatMessage,
   ExpenseCategory,
+  Locale,
   Profile,
   Task,
   Transaction,
@@ -23,27 +25,66 @@ import {
   type FinanceErrorCode,
 } from "./finance"
 import { clamp, createId } from "./utils"
-import { createWorkspaceStore } from "./workspace/store"
+import { openIdbRepo } from "./workspace/idb-repo"
+import { createMemoryRepo } from "./workspace/memory-repo"
+import { browserChannel, createWorkspaceStore, type LegacyImport } from "./workspace/store"
+
+/** Keys of earlier app versions (localStorage), imported once into IndexedDB. */
+export const LEGACY_DATA_KEY = "meyrova:data"
+export const LEGACY_WORKSPACE_KEY = "meyrova:workspace"
 
 /**
- * The Demo Workspace: one document per browser profile, shared by its tabs.
- * See lib/workspace/store.ts for the concurrency and migration rules.
+ * Reads data of an earlier version: the Phase 2.0 envelope first (newer),
+ * then the original document. Old keys are never deleted.
+ */
+export function readLegacyData(locale: Locale = localeStore.getSnapshot()): LegacyImport<AppData> | null {
+  const at = new Date().toISOString()
+  try {
+    const envelopeRaw = localStorage.getItem(LEGACY_WORKSPACE_KEY)
+    if (envelopeRaw) {
+      const env = JSON.parse(envelopeRaw) as { dataVersion?: unknown; data?: unknown }
+      if (typeof env.dataVersion === "number") {
+        const data = migrateAppData(env.data, env.dataVersion, locale, at)
+        if (data) return { data, fromVersion: env.dataVersion, raw: env.data, source: LEGACY_WORKSPACE_KEY }
+      }
+    }
+  } catch {
+    // Unreadable envelope: try the original key.
+  }
+  try {
+    const raw = localStorage.getItem(LEGACY_DATA_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    const imported = importLegacyAppData(parsed, locale, at)
+    return imported ? { ...imported, raw: parsed, source: LEGACY_DATA_KEY } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Demo Workspaces of this browser profile, stored in IndexedDB.
+ * See lib/workspace/store.ts for the isolation and concurrency rules.
  */
 export const appStore = createWorkspaceStore<AppData>({
   dataVersion: DATA_VERSION,
+  openRepo: (hooks) => openIdbRepo(hooks),
+  fallbackRepo: () => createMemoryRepo(),
+  channel: () => browserChannel(),
   createSeed: () => createDemoData(localeStore.getSnapshot()),
   migrate: (data, fromVersion) => migrateAppData(data, fromVersion, localeStore.getSnapshot(), new Date().toISOString()),
-  importLegacy: (raw) => importLegacyAppData(raw, localeStore.getSnapshot(), new Date().toISOString()),
+  importLegacy: () => readLegacyData(),
+  defaultName: (n) => createTranslator(localeStore.getSnapshot())("workspace.defaultName", { n }),
 })
 
-/** Id of the workspace this tab currently shows (changes on reset). */
-export function currentWorkspaceId(): string {
-  return appStore.getMeta().workspaceId
+/** Identifies the open workspace and its current state (changes on switch/reset). */
+export function workspaceToken(): string {
+  return appStore.getMeta().current?.token ?? ""
 }
 
-/** Applies a change only if the workspace was not reset in the meantime. */
-function updateIn(workspaceId: string, updater: (d: AppData) => AppData) {
-  return appStore.set(updater, { workspaceId })
+/** Applies a change only if the same workspace state is still open. */
+function updateIn(token: string, updater: (d: AppData) => AppData) {
+  return appStore.set(updater, { token })
 }
 
 const update = appStore.set
@@ -99,7 +140,7 @@ export function setTaskProgress(id: string, value: number) {
 
 /** Deletes a task and returns a function that restores it (for undo). */
 export function deleteTask(id: string): () => void {
-  const ws = currentWorkspaceId()
+  const ws = workspaceToken()
   let removed: { task: Task; index: number } | undefined
   update((d) => {
     const index = d.tasks.findIndex((t) => t.id === id)
@@ -168,7 +209,7 @@ export function updateTransaction(id: string, patch: Partial<NewTransaction>): B
 }
 
 export function deleteTransaction(id: string): () => void {
-  const ws = currentWorkspaceId()
+  const ws = workspaceToken()
   let removed: Transaction | undefined
   update((d) => {
     removed = d.transactions.find((t) => t.id === id)
@@ -268,7 +309,7 @@ export function updateAccount(id: string, input: AccountInput) {
 
 /** Deletes an account together with its transactions; returns an undo. */
 export function deleteAccount(id: string): () => void {
-  const ws = currentWorkspaceId()
+  const ws = workspaceToken()
   let snapshot: { account: Account; index: number; transactions: Transaction[] } | undefined
   update((d) => {
     const index = d.accounts.findIndex((a) => a.id === id)
@@ -317,7 +358,7 @@ export function setCategoryBudget(category: ExpenseCategory, limit: number) {
 }
 
 export function removeCategoryBudget(category: ExpenseCategory): () => void {
-  const ws = currentWorkspaceId()
+  const ws = workspaceToken()
   let removed: CategoryBudget | undefined
   update((d) => {
     removed = d.budgets.find((b) => b.category === category)
@@ -348,7 +389,7 @@ export function addEvent(input: NewEvent): CalendarEvent {
 }
 
 export function deleteEvent(id: string): () => void {
-  const ws = currentWorkspaceId()
+  const ws = workspaceToken()
   let removed: CalendarEvent | undefined
   update((d) => {
     removed = d.events.find((e) => e.id === id)
@@ -380,10 +421,10 @@ export function clearNotifications() {
 
 /* -------------------------------- Chat ------------------------------- */
 
-export function appendChatMessage(role: ChatMessage["role"], text: string, workspaceId?: string): ChatMessage {
+export function appendChatMessage(role: ChatMessage["role"], text: string, token?: string): ChatMessage {
   const message: ChatMessage = { id: createId("msg"), role, text, createdAt: new Date().toISOString() }
   const add = (d: AppData) => ({ ...d, chat: [...d.chat, message] })
-  if (workspaceId) updateIn(workspaceId, add)
+  if (token) updateIn(token, add)
   else update(add)
   return message
 }
@@ -398,10 +439,16 @@ export function updateProfile(patch: Partial<Profile>) {
   update((d) => ({ ...d, profile: { ...d.profile, ...patch } }))
 }
 
-/** Starts a fresh Demo Workspace; pending undo/replies of the old one are ignored. */
-export function resetDemoData() {
-  appStore.reset(createDemoData(localeStore.getSnapshot()))
+/** Resets only the open workspace; pending undo/replies of its old state are ignored. */
+export function resetDemoData(): Promise<boolean> {
+  return appStore.reset(createDemoData(localeStore.getSnapshot()))
 }
 
+/* ----------------------------- Workspaces ---------------------------- */
+
+export const createWorkspace = (name?: string) => appStore.create(name)
+export const switchWorkspace = (id: string) => appStore.switchTo(id)
+export const deleteWorkspace = (id: string) => appStore.remove(id)
+export const renameWorkspace = (id: string, name: string) => appStore.rename(id, name)
 export const listBackups = () => appStore.listBackups()
 export const restoreBackup = (key: string) => appStore.restoreBackup(key)

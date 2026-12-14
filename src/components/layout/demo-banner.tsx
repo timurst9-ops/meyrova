@@ -16,19 +16,31 @@ export function DemoBanner() {
   const { openDialog } = useDialogs()
   const meta = useWorkspaceMeta()
 
-  if (meta?.status === "readonly") {
+  // Storage problems replace the regular notice: they change what the user can do.
+  const issue = meta?.issue
+  const alert =
+    meta?.status === "readonly"
+      ? { title: t("workspace.readonlyTitle"), body: t(issue === "versionChange" ? "workspace.versionChangeBody" : "workspace.readonlyBody"), reload: true }
+      : meta?.status === "error"
+        ? { title: t("workspace.failedTitle"), body: t("workspace.failedBody"), reload: true }
+        : issue === "notPersistent"
+          ? { title: t("workspace.notPersistentTitle"), body: t("workspace.notPersistentBody"), reload: false }
+          : null
+
+  if (alert) {
     return (
       <div role="alert" className="border-b border-warning/30 bg-warning/10">
         <div className="mx-auto flex w-full max-w-[1400px] items-center gap-3 px-4 py-2 sm:px-6 lg:px-8">
           <TriangleAlert className="size-4 shrink-0 text-warning" aria-hidden />
           <p className="min-w-0 flex-1 text-xs">
-            <span className="font-medium">{t("workspace.readonlyTitle")}.</span>{" "}
-            <span className="text-muted-foreground">{t("workspace.readonlyBody")}</span>
+            <span className="font-medium">{alert.title}.</span> <span className="text-muted-foreground">{alert.body}</span>
           </p>
-          <Button size="sm" className="h-7 shrink-0 px-2 text-xs" onClick={() => window.location.reload()}>
-            <RefreshCw aria-hidden />
-            {t("workspace.reload")}
-          </Button>
+          {alert.reload && (
+            <Button size="sm" className="h-7 shrink-0 px-2 text-xs" onClick={() => window.location.reload()}>
+              <RefreshCw aria-hidden />
+              {t("workspace.reload")}
+            </Button>
+          )}
         </div>
       </div>
     )

@@ -1,522 +1,621 @@
 /**
- * Demo Workspace store — one document per browser profile, shared by tabs.
+ * Demo Workspace store (client side, for useSyncExternalStore).
  *
- * Terms (kept deliberately separate):
- * - Browser profile: the localStorage scope. It identifies nobody.
- * - Tab: one running copy of the app (`tabId`, in memory only).
- * - Demo Workspace: the stored document (`workspaceId`). Reset creates a new one.
- * - User account: does not exist in the demo.
- *
- * Guarantees:
- * - Read paths (getSnapshot, storage events, resync) never write, except to
- *   re-apply this tab's own writes that another tab overwrote (see below).
- * - Every write is applied to the LATEST stored document, not to a stale copy
- *   held in memory, and bumps `revision`.
- * - Each write appends its id to `lineage`. If a stored document does not
- *   contain one of our recent write ids, a concurrent tab overwrote it, and the
- *   change is re-applied on top (rebase). Updaters are pure, so this is safe.
- * - Unknown newer schemas are never overwritten: the tab becomes read-only.
- * - Anything replaced destructively is first copied to a backup key.
+ * - Source of truth: the repository (IndexedDB). Every write is a
+ *   read-modify-write inside one transaction, applied to the latest stored
+ *   data, so concurrent tabs never overwrite each other with stale copies.
+ * - The UI sees the stored data plus this tab's not-yet-committed changes
+ *   (optimistic). When a change cannot be applied to the latest data (e.g.
+ *   another tab spent the money first) it is rolled back and reported.
+ * - BroadcastChannel only tells other tabs "workspace X reached revision N";
+ *   they then re-read from the repository. Tabs also re-read when they
+ *   become visible again (covers missed messages and bfcache).
+ * - Each tab chooses its workspace (sessionStorage); a new tab starts with
+ *   the one used last. Switching in one tab never switches another.
+ * - While a workspace loads, the snapshot is null (skeletons): data of a
+ *   different workspace is never shown, not even for a frame.
  */
+import { StorageVersionError, type IdbHooks } from "./idb-repo"
+import { toInfo, type BackupInfo, type BackupRecord, type WorkspaceInfo, type WorkspaceRecord, type WorkspaceRepo } from "./types"
 
-export const WORKSPACE_KEY = "meyrova:workspace"
-export const LEGACY_KEY = "meyrova:data"
-export const BACKUP_PREFIX = "meyrova:backup:"
-export const ENVELOPE_SCHEMA = 1
-const LINEAGE_SIZE = 64
-const MAX_BACKUPS = 3
+export type { BackupInfo, WorkspaceInfo } from "./types"
 
-export type Origin = number | "seed" | "corrupted" | "restored"
+export type WorkspaceStatus = "loading" | "ready" | "readonly" | "error"
+/** newerVersion / versionChange: a newer app owns the data; notPersistent: IndexedDB unavailable. */
+export type WorkspaceIssue = "newerVersion" | "versionChange" | "notPersistent" | "failed" | null
 
-export interface Envelope<T> {
-  schema: number
-  dataVersion: number
-  workspaceId: string
+export interface CurrentWorkspace {
+  id: string
+  name: string
   revision: number
-  updatedAt: string
-  writerTabId: string
-  lineage: string[]
-  origin: Origin
-  data: T
+  /** id + epoch: actions created for one state of the workspace carry it. */
+  token: string
 }
-
-export type WorkspaceStatus = "ready" | "readonly"
 
 export interface WorkspaceMeta {
-  workspaceId: string
-  revision: number
   status: WorkspaceStatus
-  tabId: string
+  issue: WorkspaceIssue
+  current: CurrentWorkspace | null
+  workspaces: WorkspaceInfo[]
 }
 
-export interface BackupInfo {
-  key: string
-  createdAt: string
-  reason: string
-  size: number
+export type WorkspaceNotice =
+  | { type: "rejected" }
+  | { type: "writeFailed" }
+  | { type: "repaired"; name: string }
+  | { type: "removedElsewhere"; name: string; next: string }
+
+/** Which workspace a tab shows. */
+export interface WorkspaceSelection {
+  get(): string | null
+  /** `chosen`: an explicit choice (switch/create) — new tabs will start with it. */
+  set(id: string, chosen: boolean): void
+}
+
+export type ChannelMessage =
+  | { type: "changed"; id: string; revision: number }
+  | { type: "list" }
+  | { type: "removed"; id: string }
+
+export interface WorkspaceChannel {
+  post(message: ChannelMessage): void
+  listen(handler: (message: ChannelMessage) => void): void
+}
+
+export interface LegacyImport<T> {
+  data: T
+  fromVersion: number
+  raw: unknown
+  source: string
 }
 
 export interface WorkspaceStoreOptions<T> {
   dataVersion: number
+  openRepo: (hooks: IdbHooks) => Promise<WorkspaceRepo>
+  /** Used when openRepo fails for reasons other than a newer version. */
+  fallbackRepo?: () => WorkspaceRepo
   createSeed: () => T
-  /** Validate data of `fromVersion` and upgrade it to `dataVersion`; null when invalid. */
+  /** Validates data stored as `fromVersion` and upgrades it; null = unusable. */
   migrate: (data: unknown, fromVersion: number) => T | null
-  /** Convert a pre-workspace document (legacy key) into current data. */
-  importLegacy: (raw: unknown) => { data: T; fromVersion: number } | null
-  storage?: () => Storage | null
+  /** Data of the pre-workspace app version, imported into the first workspace. */
+  importLegacy?: () => LegacyImport<T> | null
+  defaultName: (n: number) => string
+  selection?: WorkspaceSelection
+  channel?: () => WorkspaceChannel | null
   newId?: () => string
-  now?: () => Date
+  now?: () => string
+  keepBackups?: number
+  /** Attach visibility/pageshow listeners (default true in a browser). */
+  attachWindowListeners?: boolean
 }
 
 export interface WorkspaceStore<T> {
   subscribe: (listener: () => void) => () => void
-  getSnapshot: () => T
+  getSnapshot: () => T | null
   getServerSnapshot: () => null
   getMeta: () => WorkspaceMeta
   getServerMeta: () => null
-  /**
-   * Apply a pure updater to the latest document. Returns false when nothing
-   * was written: read-only tab, or `workspaceId` no longer matches (reset).
-   * Errors thrown by the updater propagate to the caller.
-   */
-  set: (updater: (prev: T) => T, options?: { workspaceId?: string }) => boolean
-  /** Replace the document with a new workspace (demo reset). */
-  reset: (data: T) => void
-  /** Re-read storage now (missed events, bfcache restore, tab focus). */
-  sync: () => void
-  listBackups: () => BackupInfo[]
-  restoreBackup: (key: string) => boolean
+  /** Applies a change; throws if the updater throws on the current view. */
+  set: (updater: (data: T) => T, options?: { token?: string }) => boolean
+  reset: (data: T) => Promise<boolean>
+  create: (name?: string) => Promise<WorkspaceInfo | null>
+  switchTo: (id: string) => Promise<boolean>
+  remove: (id: string) => Promise<boolean>
+  rename: (id: string, name: string) => Promise<boolean>
+  listBackups: () => Promise<BackupInfo[]>
+  restoreBackup: (key: string) => Promise<boolean>
+  onNotice: (listener: (notice: WorkspaceNotice) => void) => () => void
+  /** Starts loading (also done by the first subscribe). */
+  start: () => Promise<void>
+  /** Resolves when loading and all writes started so far have settled. */
+  idle: () => Promise<void>
 }
 
-type Updater<T> = (prev: T) => T
-interface PendingWrite<T> {
-  writeId: string
-  workspaceId: string
-  updaters: Updater<T>[]
+interface Pending<T> {
+  updater: (data: T) => T
+  /** Revision this change was committed as (0 = not yet). */
+  committed: number
 }
 
-type Decoded<T> =
-  | { kind: "ok"; env: Envelope<T>; upgraded: boolean }
-  | { kind: "newer" }
-  | { kind: "corrupted" }
+const tokenOf = (r: { id: string; epoch: string }) => `${r.id}:${r.epoch}`
 
-function defaultStorage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage
-  } catch {
-    return null
+function defaultNewId() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export const SESSION_WORKSPACE_KEY = "meyrova:session-workspace"
+export const LAST_WORKSPACE_KEY = "meyrova:last-workspace"
+
+/** Per-tab choice (sessionStorage); new tabs start from the last used one. */
+export const browserSelection: WorkspaceSelection = {
+  get() {
+    try {
+      return sessionStorage.getItem(SESSION_WORKSPACE_KEY) ?? localStorage.getItem(LAST_WORKSPACE_KEY)
+    } catch {
+      return null
+    }
+  },
+  set(id, chosen) {
+    try {
+      sessionStorage.setItem(SESSION_WORKSPACE_KEY, id)
+      if (chosen) localStorage.setItem(LAST_WORKSPACE_KEY, id)
+    } catch {
+      // Storage disabled: the choice lasts for this page only.
+    }
+  },
+}
+
+export function browserChannel(name = "meyrova:workspaces"): WorkspaceChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null
+  const channel = new BroadcastChannel(name)
+  return {
+    post: (message) => channel.postMessage(message),
+    listen: (handler) => {
+      channel.onmessage = (event: MessageEvent<ChannelMessage>) => handler(event.data)
+    },
   }
-}
-
-function defaultId(): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID()
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-}
-
-function isEnvelopeShape(v: unknown): v is Envelope<unknown> {
-  if (!v || typeof v !== "object") return false
-  const e = v as Partial<Envelope<unknown>>
-  return (
-    typeof e.schema === "number" &&
-    typeof e.dataVersion === "number" &&
-    typeof e.workspaceId === "string" &&
-    typeof e.revision === "number" &&
-    Array.isArray(e.lineage) &&
-    e.data !== undefined
-  )
 }
 
 export function createWorkspaceStore<T>(options: WorkspaceStoreOptions<T>): WorkspaceStore<T> {
-  const { dataVersion, createSeed, migrate, importLegacy } = options
-  const getStorage = options.storage ?? defaultStorage
-  const newId = options.newId ?? defaultId
-  const now = options.now ?? (() => new Date())
-  const tabId = newId()
+  const { dataVersion, createSeed, migrate } = options
+  const newId = options.newId ?? defaultNewId
+  const now = options.now ?? (() => new Date().toISOString())
+  const keep = options.keepBackups ?? 3
+  const selection = options.selection ?? browserSelection
 
-  let current: Envelope<T> | null = null
-  let lastRaw: string | null = null
-  let status: WorkspaceStatus = "ready"
-  let pending: PendingWrite<T>[] = []
-  let meta: WorkspaceMeta | null = null
   const listeners = new Set<() => void>()
+  const noticeListeners = new Set<(n: WorkspaceNotice) => void>()
+  const inflight = new Set<Promise<unknown>>()
 
-  /* ----------------------------- storage io ----------------------------- */
+  let repo: WorkspaceRepo | null = null
+  let channel: WorkspaceChannel | null = null
+  let booting: Promise<void> | null = null
 
-  function get(key: string): string | null {
-    try {
-      return getStorage()?.getItem(key) ?? null
-    } catch {
-      return null
+  let meta: WorkspaceMeta = { status: "loading", issue: null, current: null, workspaces: [] }
+  /** Last committed record of the open workspace. */
+  let base: WorkspaceRecord<T> | null = null
+  let view: T | null = null
+  let pending: Pending<T>[] = []
+  /** Bumped on every open: results for an older open are discarded. */
+  let openSeq = 0
+
+  const emit = () => listeners.forEach((l) => l())
+  const notify = (n: WorkspaceNotice) => noticeListeners.forEach((l) => l(n))
+  const track = <P extends Promise<unknown>>(p: P): P => {
+    inflight.add(p)
+    p.finally(() => inflight.delete(p)).catch(() => undefined)
+    return p
+  }
+
+  function setMeta(patch: Partial<WorkspaceMeta>) {
+    meta = { ...meta, ...patch }
+  }
+
+  function currentInfo(r: WorkspaceRecord<T>): CurrentWorkspace {
+    return { id: r.id, name: r.name, revision: r.revision, token: tokenOf(r) }
+  }
+
+  function newRecord(data: T, name: string, origin: string): WorkspaceRecord<T> {
+    const at = now()
+    return { id: newId(), name, createdAt: at, updatedAt: at, revision: 1, epoch: newId(), dataVersion, origin, data }
+  }
+
+  function backupOf(r: WorkspaceRecord, reason: string): BackupRecord {
+    const at = now()
+    return { key: `${r.id}:${at}:${newId().slice(0, 8)}`, workspaceId: r.id, reason, createdAt: at, dataVersion: r.dataVersion, data: r.data }
+  }
+
+  function nextName(): string {
+    const names = new Set(meta.workspaces.map((w) => w.name))
+    let n = 1
+    while (names.has(options.defaultName(n))) n++
+    return options.defaultName(n)
+  }
+
+  /* ----------------------------- view state ---------------------------- */
+
+  function recompute() {
+    if (!base) return
+    pending = pending.filter((p) => !(p.committed && p.committed <= base!.revision))
+    let data = base.data
+    for (const p of pending) {
+      try {
+        data = p.updater(data)
+      } catch {
+        // No longer applicable to the latest data; its commit will be rejected too.
+      }
+    }
+    view = data
+  }
+
+  /** Takes a committed record of the open workspace if it is newer. */
+  function adopt(record: WorkspaceRecord) {
+    if (!base || record.id !== base.id) return
+    if (record.dataVersion > dataVersion) {
+      setReadonly("newerVersion")
+      return
+    }
+    if (record.revision < base.revision) return
+    const changed = record.revision !== base.revision || record.name !== base.name
+    if (record.revision !== base.revision) {
+      const data = record.dataVersion === dataVersion ? record.data : migrate(record.data, record.dataVersion)
+      if (data === null) return
+      base = { ...record, data: data as T }
+      recompute()
+    } else if (record.name !== base.name) {
+      base = { ...base, name: record.name }
+    }
+    if (changed) {
+      setMeta({ current: currentInfo(base) })
+      emit()
     }
   }
 
-  function put(key: string, value: string): boolean {
+  function setReadonly(issue: WorkspaceIssue) {
+    setMeta({ status: "readonly", issue })
+    emit()
+  }
+
+  /* ------------------------------ loading ------------------------------ */
+
+  function initialWorkspace(): { workspace: WorkspaceRecord; backup?: BackupRecord } {
+    let legacy: LegacyImport<T> | null = null
     try {
-      const s = getStorage()
-      if (!s) return false
-      s.setItem(key, value)
+      legacy = options.importLegacy?.() ?? null
+    } catch {
+      legacy = null
+    }
+    if (!legacy) return { workspace: newRecord(createSeed(), options.defaultName(1), "seed") }
+    const workspace = newRecord(legacy.data, options.defaultName(1), `legacy-v${legacy.fromVersion}`)
+    const backup: BackupRecord = {
+      ...backupOf(workspace, "legacy"),
+      dataVersion: legacy.fromVersion,
+      data: legacy.raw,
+    }
+    return { workspace, backup }
+  }
+
+  async function boot() {
+    try {
+      repo = await options.openRepo({ onVersionChange: () => setReadonly("versionChange") })
+    } catch (error) {
+      if (error instanceof StorageVersionError) {
+        setMeta({ status: "readonly", issue: "newerVersion" })
+        emit()
+        return
+      }
+      if (!options.fallbackRepo) {
+        setMeta({ status: "error", issue: "failed" })
+        emit()
+        return
+      }
+      repo = options.fallbackRepo()
+    }
+    if (!repo.persistent) setMeta({ issue: "notPersistent" })
+    channel = options.channel?.() ?? null
+    channel?.listen(onMessage)
+
+    try {
+      await repo.initialize(initialWorkspace)
+      let list = await repo.list()
+      if (list.length === 0) {
+        const record = newRecord(createSeed(), options.defaultName(1), "seed")
+        await repo.create(record)
+        list = await repo.list()
+      }
+      setMeta({ workspaces: list })
+      const preferred = selection.get()
+      const target = list.find((w) => w.id === preferred) ?? [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+      // Opening a tab is not a choice: it must not change what new tabs open.
+      await open(target.id, false)
+    } catch {
+      setMeta({ status: "error", issue: "failed" })
+      emit()
+    }
+  }
+
+  /** Brings a stored record to the current data version (with a backup first). */
+  async function normalize(record: WorkspaceRecord): Promise<WorkspaceRecord<T> | "newer" | "missing"> {
+    if (record.dataVersion > dataVersion) return "newer"
+    const valid = migrate(record.data, record.dataVersion)
+    if (valid && record.dataVersion === dataVersion) return { ...record, data: valid }
+
+    await repo!.addBackup(backupOf(record, valid ? `v${record.dataVersion}` : "corrupted"), keep)
+    let repaired = false
+    const next = await repo!.update(record.id, (cur) => {
+      if (cur.dataVersion > dataVersion) return undefined
+      const upgraded = migrate(cur.data, cur.dataVersion)
+      if (upgraded && cur.dataVersion === dataVersion) return undefined // another tab fixed it
+      repaired = !upgraded
+      return {
+        ...cur,
+        data: upgraded ?? createSeed(),
+        dataVersion,
+        revision: cur.revision + 1,
+        epoch: upgraded ? cur.epoch : newId(),
+        origin: upgraded ? cur.origin : "repaired",
+        updatedAt: now(),
+      }
+    })
+    if (!next) return "missing"
+    if (next.dataVersion > dataVersion) return "newer"
+    const data = migrate(next.data, next.dataVersion)
+    if (!data) return "missing"
+    if (repaired) notify({ type: "repaired", name: next.name })
+    channel?.post({ type: "changed", id: next.id, revision: next.revision })
+    return { ...next, data }
+  }
+
+  async function open(id: string, chosen = true): Promise<boolean> {
+    const seq = ++openSeq
+    base = null
+    view = null
+    pending = []
+    setMeta({ status: meta.issue === "versionChange" ? "readonly" : "loading", current: null })
+    emit()
+
+    const stored = await repo!.read(id)
+    if (seq !== openSeq) return false
+    if (!stored) return false
+    const record = await normalize(stored)
+    if (seq !== openSeq) return false
+    if (record === "missing") return false
+    if (record === "newer") {
+      setMeta({ status: "readonly", issue: "newerVersion" })
+      emit()
+      return false
+    }
+    base = record
+    view = record.data
+    selection.set(record.id, chosen)
+    setMeta({
+      status: meta.issue === "versionChange" ? "readonly" : "ready",
+      current: currentInfo(record),
+      workspaces: meta.workspaces.map((w) => (w.id === record.id ? toInfo(record) : w)),
+    })
+    emit()
+    return true
+  }
+
+  async function refresh() {
+    if (!base || !repo) return
+    const { id } = base
+    const seq = openSeq
+    try {
+      const record = await repo.read(id)
+      if (seq !== openSeq) return
+      if (!record) await handleRemoved(id)
+      else adopt(record)
+    } catch {
+      // Keep showing what we have; the next change or focus retries.
+    }
+  }
+
+  async function refreshList(): Promise<WorkspaceInfo[]> {
+    if (!repo) return meta.workspaces
+    const list = await repo.list()
+    setMeta({ workspaces: list })
+    const current = base && list.find((w) => w.id === base!.id)
+    if (current && base && current.name !== base.name) {
+      base = { ...base, name: current.name }
+      setMeta({ current: currentInfo(base) })
+    }
+    emit()
+    return list
+  }
+
+  async function handleRemoved(id: string) {
+    const name = base?.id === id ? base.name : (meta.workspaces.find((w) => w.id === id)?.name ?? "")
+    const list = await refreshList()
+    if (base?.id !== id && meta.current?.id !== id) return
+    const next = list[0]
+    if (!next) return
+    notify({ type: "removedElsewhere", name, next: next.name })
+    await open(next.id)
+  }
+
+  function onMessage(message: ChannelMessage) {
+    if (message.type === "changed") {
+      if (base && message.id === base.id && message.revision > base.revision) track(refresh())
+      else if (!meta.workspaces.some((w) => w.id === message.id)) track(refreshList())
+    } else if (message.type === "list") {
+      track(refreshList())
+    } else if (message.type === "removed") {
+      track(handleRemoved(message.id))
+    }
+  }
+
+  function start(): Promise<void> {
+    if (booting) return booting
+    if (typeof window === "undefined") return Promise.resolve()
+    booting = track(boot())
+    if (options.attachWindowListeners !== false) {
+      const resync = () => {
+        track(refresh())
+        track(refreshList().catch(() => meta.workspaces))
+      }
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") resync()
+      })
+      window.addEventListener("pageshow", (event) => {
+        if (event.persisted) resync()
+      })
+    }
+    return booting
+  }
+
+  /* ------------------------------ writes ------------------------------- */
+
+  function set(updater: (data: T) => T, opts: { token?: string } = {}): boolean {
+    if (meta.status !== "ready" || !base || view === null || !repo) return false
+    if (opts.token && opts.token !== tokenOf(base)) return false
+    const next = updater(view) // validation errors propagate to the caller
+    if (Object.is(next, view)) return true
+
+    const entry: Pending<T> = { updater, committed: 0 }
+    pending.push(entry)
+    view = next
+    emit()
+
+    const id = base.id
+    const epoch = opts.token ? base.epoch : null
+    let rejected = false
+    track(
+      repo
+        .update(id, (cur) => {
+          if (epoch && cur.epoch !== epoch) return undefined // reset meanwhile
+          if (cur.dataVersion !== dataVersion) return undefined
+          let data: T
+          try {
+            data = updater(cur.data as T)
+          } catch {
+            rejected = true
+            return undefined
+          }
+          if (Object.is(data, cur.data)) return undefined
+          entry.committed = cur.revision + 1
+          return { ...cur, data, revision: entry.committed, updatedAt: now() }
+        })
+        .then(
+          (record) => {
+            // Not committed (rejected, reset meanwhile, no-op): drop it from the view.
+            if (!entry.committed) pending = pending.filter((p) => p !== entry)
+            if (base?.id === id) {
+              if (!record) void track(handleRemoved(id))
+              else if (record.revision > base.revision) adopt(record)
+              else {
+                recompute()
+                emit()
+              }
+            }
+            if (entry.committed) channel?.post({ type: "changed", id, revision: entry.committed })
+            if (rejected) notify({ type: "rejected" })
+          },
+          () => {
+            entry.committed = 0
+            pending = pending.filter((p) => p !== entry)
+            if (base?.id === id) {
+              recompute()
+              emit()
+            }
+            notify({ type: "writeFailed" })
+          },
+        ),
+    )
+    return true
+  }
+
+  /** Replaces the data of the open workspace (new epoch, backup first). */
+  async function replaceCurrent(data: T, origin: string, reason: string): Promise<boolean> {
+    if (meta.status !== "ready" || !base || !repo) return false
+    const id = base.id
+    try {
+      await repo.addBackup(backupOf(base, reason), keep)
+      const record = await repo.update(id, (cur) => ({
+        ...cur,
+        data,
+        dataVersion,
+        epoch: newId(),
+        revision: cur.revision + 1,
+        origin,
+        updatedAt: now(),
+      }))
+      if (!record) return false
+      adopt(record)
+      channel?.post({ type: "changed", id, revision: record.revision })
       return true
     } catch {
-      // Quota exceeded or storage disabled — keep working in memory.
+      notify({ type: "writeFailed" })
       return false
     }
-  }
-
-  function backupKeys(): string[] {
-    const s = getStorage()
-    if (!s) return []
-    const keys: string[] = []
-    for (let i = 0; i < s.length; i++) {
-      const k = s.key(i)
-      if (k?.startsWith(BACKUP_PREFIX)) keys.push(k)
-    }
-    return keys.sort()
-  }
-
-  function backup(raw: string, reason: string) {
-    const keys = backupKeys()
-    if (keys.some((k) => get(k) === raw)) return // already backed up
-    const stamp = now().toISOString()
-    put(`${BACKUP_PREFIX}${stamp}:${reason}`, raw)
-    const all = backupKeys()
-    const s = getStorage()
-    for (const k of all.slice(0, Math.max(0, all.length - MAX_BACKUPS))) s?.removeItem(k)
-  }
-
-  /* ------------------------------ envelopes ----------------------------- */
-
-  function envelope(data: T, origin: Origin, base?: Envelope<T>, writeId = newId()): Envelope<T> {
-    return {
-      schema: ENVELOPE_SCHEMA,
-      dataVersion,
-      workspaceId: base?.workspaceId ?? newId(),
-      revision: (base?.revision ?? 0) + 1,
-      updatedAt: now().toISOString(),
-      writerTabId: tabId,
-      lineage: [...(base?.lineage ?? []), writeId].slice(-LINEAGE_SIZE),
-      origin: base?.origin ?? origin,
-      data,
-    }
-  }
-
-  function decode(raw: string): Decoded<T> {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      return { kind: "corrupted" }
-    }
-    if (!isEnvelopeShape(parsed)) return { kind: "corrupted" }
-    if (parsed.schema > ENVELOPE_SCHEMA || parsed.dataVersion > dataVersion) return { kind: "newer" }
-    const data = migrate(parsed.data, parsed.dataVersion)
-    if (data === null) return { kind: "corrupted" }
-    const upgraded = parsed.dataVersion !== dataVersion
-    return { kind: "ok", env: { ...(parsed as Envelope<unknown>), dataVersion, data } as Envelope<T>, upgraded }
-  }
-
-  function writeEnvelope(env: Envelope<T>) {
-    const raw = JSON.stringify(env)
-    put(WORKSPACE_KEY, raw)
-    current = env
-    lastRaw = raw
-    refreshMeta()
-  }
-
-  function adopt(env: Envelope<T>, raw: string) {
-    current = env
-    lastRaw = raw
-    refreshMeta()
-  }
-
-  function refreshMeta() {
-    if (!current) return
-    if (
-      meta &&
-      meta.workspaceId === current.workspaceId &&
-      meta.revision === current.revision &&
-      meta.status === status
-    ) {
-      return
-    }
-    meta = { workspaceId: current.workspaceId, revision: current.revision, status, tabId }
-  }
-
-  /* ------------------------------ bootstrap ----------------------------- */
-
-  function bootstrap() {
-    const raw = get(WORKSPACE_KEY)
-    if (raw) {
-      const decoded = decode(raw)
-      if (decoded.kind === "ok") {
-        if (decoded.upgraded) {
-          backup(raw, `v${JSON.parse(raw).dataVersion}`)
-          writeEnvelope({ ...decoded.env, revision: decoded.env.revision + 1, updatedAt: now().toISOString() })
-        } else {
-          adopt(decoded.env, raw)
-        }
-        return
-      }
-      if (decoded.kind === "newer") {
-        // A newer app version owns the data: show a placeholder, never write.
-        status = "readonly"
-        current = envelope(createSeed(), "seed")
-        lastRaw = raw
-        refreshMeta()
-        return
-      }
-      backup(raw, "corrupted")
-    }
-
-    // No usable workspace yet: one-time import of the legacy document.
-    let env: Envelope<T>
-    const legacyRaw = get(LEGACY_KEY)
-    if (legacyRaw) {
-      backup(legacyRaw, "legacy")
-      let imported: { data: T; fromVersion: number } | null = null
-      try {
-        imported = importLegacy(JSON.parse(legacyRaw))
-      } catch {
-        imported = null
-      }
-      env = imported ? envelope(imported.data, imported.fromVersion) : envelope(createSeed(), "corrupted")
-    } else {
-      env = envelope(createSeed(), raw ? "corrupted" : "seed")
-    }
-
-    // Another tab may have created the workspace in the meantime: theirs wins.
-    const again = get(WORKSPACE_KEY)
-    if (again && again !== raw) {
-      const decoded = decode(again)
-      if (decoded.kind === "ok") {
-        adopt(decoded.env, again)
-        return
-      }
-    }
-    writeEnvelope(env)
-  }
-
-  function ensureLoaded(): Envelope<T> {
-    if (!current) bootstrap()
-    return current!
-  }
-
-  /* ------------------------------- writes ------------------------------- */
-
-  /** Applies updaters in order; updaters that now fail (e.g. a transfer that
-   *  is no longer affordable after a concurrent change) are dropped. */
-  function applyAll(data: T, updaters: Updater<T>[]): { data: T; applied: Updater<T>[] } {
-    let next = data
-    const applied: Updater<T>[] = []
-    for (const u of updaters) {
-      try {
-        next = u(next)
-        applied.push(u)
-      } catch {
-        // Dropped during rebase — the original call already reported success
-        // or failure to the user at the time it ran.
-      }
-    }
-    return { data: next, applied }
-  }
-
-  function commit(base: Envelope<T>, data: T, updaters: Updater<T>[]) {
-    const writeId = newId()
-    writeEnvelope(envelope(data, base.origin, base, writeId))
-    pending.push({ writeId, workspaceId: base.workspaceId, updaters })
-    // Older pending writes are superseded: this write already contains them.
-    if (pending.length > LINEAGE_SIZE) pending = pending.slice(-LINEAGE_SIZE)
-  }
-
-  /** Our writes that `env` does not contain (overwritten by a concurrent tab). */
-  function takeLost(env: Envelope<T>): Updater<T>[] {
-    const lost = pending
-      .filter((p) => p.workspaceId === env.workspaceId && !env.lineage.includes(p.writeId))
-      .flatMap((p) => p.updaters)
-    pending = []
-    return lost
-  }
-
-  /** Latest valid document from storage, or null when this tab must not write. */
-  function readLatest(): Envelope<T> | null {
-    const raw = get(WORKSPACE_KEY)
-    if (raw === null) return current
-    if (raw === lastRaw) return current
-    const decoded = decode(raw)
-    if (decoded.kind === "newer") {
-      status = "readonly"
-      lastRaw = raw
-      refreshMeta()
-      return null
-    }
-    if (decoded.kind === "corrupted") {
-      backup(raw, "corrupted")
-      return current
-    }
-    return decoded.env
-  }
-
-  function set(updater: Updater<T>, opts?: { workspaceId?: string }): boolean {
-    ensureLoaded()
-    if (status === "readonly") return false
-    const base = readLatest()
-    if (!base) {
-      emit()
-      return false
-    }
-    if (opts?.workspaceId && opts.workspaceId !== base.workspaceId) {
-      // Delayed action (undo, assistant reply) from a workspace that was reset.
-      if (base !== current) {
-        adopt(base, get(WORKSPACE_KEY) ?? lastRaw ?? "")
-        emit()
-      }
-      return false
-    }
-    const lost = takeLost(base)
-    const rebased = applyAll(base.data, lost)
-    let next: T
-    try {
-      next = updater(rebased.data)
-    } catch (error) {
-      if (rebased.applied.length > 0 || base !== current) {
-        if (rebased.applied.length > 0) commit(base, rebased.data, rebased.applied)
-        else adopt(base, get(WORKSPACE_KEY) ?? "")
-        emit()
-      }
-      throw error
-    }
-    commit(base, next, [...rebased.applied, updater])
-    emit()
-    return true
-  }
-
-  function reset(data: T) {
-    ensureLoaded()
-    if (status === "readonly") return
-    pending = []
-    writeEnvelope(envelope(data, "seed"))
-    emit()
-  }
-
-  /* -------------------------------- sync -------------------------------- */
-
-  function sync() {
-    if (!current) return // not loaded yet; the first read will bootstrap
-    const raw = get(WORKSPACE_KEY)
-    if (raw === lastRaw) return
-    if (raw === null) {
-      // Storage cleared (devtools, other tab): start a fresh workspace.
-      current = null
-      pending = []
-      status = "ready"
-      bootstrap()
-      emit()
-      return
-    }
-    const decoded = decode(raw)
-    if (decoded.kind === "newer") {
-      status = "readonly"
-      lastRaw = raw
-      refreshMeta()
-      emit()
-      return
-    }
-    if (decoded.kind === "corrupted") {
-      // Someone wrote garbage: keep our copy rather than wiping the workspace.
-      backup(raw, "corrupted")
-      if (status === "ready" && current) writeEnvelope(envelope(current.data, current.origin, current))
-      emit()
-      return
-    }
-    status = "ready"
-    const lost = takeLost(decoded.env)
-    if (lost.length > 0) {
-      const rebased = applyAll(decoded.env.data, lost)
-      if (rebased.applied.length > 0) commit(decoded.env, rebased.data, rebased.applied)
-      else adopt(decoded.env, raw)
-    } else {
-      adopt(decoded.env, raw)
-    }
-    emit()
-  }
-
-  function emit() {
-    listeners.forEach((l) => l())
-  }
-
-  function onStorage(event: StorageEvent) {
-    if (event.key === WORKSPACE_KEY || event.key === null) sync()
-  }
-  function onPageShow(event: PageTransitionEvent) {
-    if (event.persisted) sync()
-  }
-  function onVisibility() {
-    if (document.visibilityState === "visible") sync()
-  }
-
-  /* ------------------------------- backups ------------------------------ */
-
-  function listBackups(): BackupInfo[] {
-    return backupKeys()
-      .map((key) => {
-        const rest = key.slice(BACKUP_PREFIX.length)
-        const cut = rest.lastIndexOf(":")
-        return { key, createdAt: rest.slice(0, cut), reason: rest.slice(cut + 1), size: get(key)?.length ?? 0 }
-      })
-      .reverse()
-  }
-
-  function restoreBackup(key: string): boolean {
-    const raw = get(key)
-    if (!raw || status === "readonly") return false
-    let data: T | null = null
-    const decoded = decode(raw)
-    if (decoded.kind === "ok") data = decoded.env.data
-    else {
-      try {
-        data = importLegacy(JSON.parse(raw))?.data ?? null
-      } catch {
-        data = null
-      }
-    }
-    if (data === null) return false
-    ensureLoaded()
-    if (lastRaw) backup(lastRaw, "before-restore")
-    pending = []
-    writeEnvelope(envelope(data, "restored"))
-    emit()
-    return true
   }
 
   return {
     subscribe(listener) {
       listeners.add(listener)
-      if (listeners.size === 1 && typeof window !== "undefined") {
-        window.addEventListener("storage", onStorage)
-        window.addEventListener("pageshow", onPageShow)
-        document.addEventListener("visibilitychange", onVisibility)
-        // Catch changes made between the first render and this subscription.
-        queueMicrotask(sync)
-      }
-      return () => {
-        listeners.delete(listener)
-        if (listeners.size === 0 && typeof window !== "undefined") {
-          window.removeEventListener("storage", onStorage)
-          window.removeEventListener("pageshow", onPageShow)
-          document.removeEventListener("visibilitychange", onVisibility)
-        }
-      }
+      void start()
+      return () => listeners.delete(listener)
     },
-    getSnapshot: () => ensureLoaded().data,
+    getSnapshot: () => view,
     getServerSnapshot: () => null,
-    getMeta() {
-      ensureLoaded()
-      return meta!
-    },
+    getMeta: () => meta,
     getServerMeta: () => null,
     set,
-    reset,
-    sync,
-    listBackups,
-    restoreBackup,
+    start,
+
+    reset: (data) => track(replaceCurrent(data, "reset", "before-reset")),
+
+    async create(name) {
+      if (!repo || meta.status !== "ready") return null
+      const record = newRecord(createSeed(), name?.trim() || nextName(), "created")
+      try {
+        await track(repo.create(record))
+      } catch {
+        notify({ type: "writeFailed" })
+        return null
+      }
+      channel?.post({ type: "list" })
+      setMeta({ workspaces: [...meta.workspaces, toInfo(record)] })
+      await track(open(record.id))
+      return toInfo(record)
+    },
+
+    async switchTo(id) {
+      if (!repo) return false
+      if (base?.id === id) return true
+      if (!meta.workspaces.some((w) => w.id === id)) return false
+      return track(open(id))
+    },
+
+    async remove(id) {
+      if (!repo || meta.status !== "ready") return false
+      let removed = false
+      try {
+        removed = await track(repo.remove(id))
+      } catch {
+        notify({ type: "writeFailed" })
+        return false
+      }
+      if (!removed) return false
+      channel?.post({ type: "removed", id })
+      const list = await track(refreshList())
+      if (base?.id === id && list[0]) await track(open(list[0].id))
+      return true
+    },
+
+    async rename(id, name) {
+      const clean = name.trim()
+      if (!repo || meta.status !== "ready" || !clean) return false
+      const record = await track(repo.update(id, (cur) => ({ ...cur, name: clean, updatedAt: now() })))
+      if (!record) return false
+      channel?.post({ type: "list" })
+      await track(refreshList())
+      return true
+    },
+
+    async listBackups() {
+      if (!repo || !base) return []
+      return repo.listBackups(base.id)
+    },
+
+    async restoreBackup(key) {
+      if (!repo || !base) return false
+      const backup = await repo.readBackup(key)
+      if (!backup || backup.workspaceId !== base.id) return false
+      const data = migrate(backup.data, backup.dataVersion)
+      if (!data) return false
+      return track(replaceCurrent(data, "restored", "before-restore"))
+    },
+
+    onNotice(listener) {
+      noticeListeners.add(listener)
+      return () => noticeListeners.delete(listener)
+    },
+
+    async idle() {
+      while (inflight.size > 0) await Promise.allSettled([...inflight])
+    },
   }
 }

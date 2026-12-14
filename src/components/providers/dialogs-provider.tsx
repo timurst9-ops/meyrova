@@ -8,6 +8,7 @@ import { BudgetDialog, MonthlyBudgetDialog } from "@/components/finance/budget-d
 import { TransactionDialog } from "@/components/finance/transaction-dialog"
 import { TransferDialog } from "@/components/finance/transfer-dialog"
 import { ResetDemoDialog } from "@/components/layout/reset-demo-dialog"
+import { DeleteWorkspaceDialog, WorkspaceNameDialog } from "@/components/layout/workspace-dialogs"
 import { TaskDialog } from "@/components/tasks/task-dialog"
 import { useWorkspaceMeta } from "@/hooks/use-workspace"
 import { DialogsContext, type DialogRequest } from "./dialogs-context"
@@ -20,13 +21,15 @@ export function DialogsProvider({ children }: { children: ReactNode }) {
   // Bumped on every open so each dialog mounts with a fresh form.
   const [session, setSession] = useState(0)
 
-  // A reset (here or in another tab) starts a new workspace: forms opened for
-  // the old one must not save into it, so close them.
-  const workspaceId = useWorkspaceMeta()?.workspaceId
-  const [shownWorkspace, setShownWorkspace] = useState(workspaceId)
-  if (workspaceId !== shownWorkspace) {
-    setShownWorkspace(workspaceId)
-    if (shownWorkspace !== undefined && active && active.type !== "reset") setActive(null)
+  // Switching the workspace or resetting it (here or in another tab) changes
+  // the token: forms opened for the previous state must not save into the
+  // new one, so close them. Workspace dialogs manage themselves.
+  const token = useWorkspaceMeta()?.current?.token
+  const [shownToken, setShownToken] = useState(token)
+  if (token !== shownToken) {
+    setShownToken(token)
+    const keep = active?.type === "reset" || active?.type === "workspaceName" || active?.type === "workspaceDelete"
+    if (shownToken !== undefined && active && !keep) setActive(null)
   }
 
   const openDialog = useCallback((request: DialogRequest) => {
@@ -79,6 +82,13 @@ export function DialogsProvider({ children }: { children: ReactNode }) {
       <MonthlyBudgetDialog key={`mb-${session}`} open={req?.type === "monthlyBudget"} onOpenChange={onOpenChange} />
       <EventDialog key={`event-${session}`} open={req?.type === "event"} onOpenChange={onOpenChange} />
       <ResetDemoDialog open={req?.type === "reset"} onOpenChange={onOpenChange} />
+      <WorkspaceNameDialog
+        key={`ws-${session}`}
+        open={req?.type === "workspaceName"}
+        workspace={req?.type === "workspaceName" ? req.workspace : undefined}
+        onOpenChange={onOpenChange}
+      />
+      <DeleteWorkspaceDialog workspace={req?.type === "workspaceDelete" ? req.workspace : null} onOpenChange={onOpenChange} />
     </DialogsContext.Provider>
   )
 }

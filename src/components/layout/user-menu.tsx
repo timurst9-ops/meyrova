@@ -1,6 +1,6 @@
 "use client"
 
-import { ChevronsUpDown, RotateCcw, Settings } from "lucide-react"
+import { ChevronsUpDown, Layers, Plus, RotateCcw, Settings } from "lucide-react"
 import Link from "next/link"
 import { useDialogs } from "@/components/providers/dialogs-provider"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -9,12 +9,17 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAppData } from "@/hooks/use-app-data"
-import { useWorkspaceMeta } from "@/hooks/use-workspace"
+import { useSwitchWorkspace, useWorkspaceMeta } from "@/hooks/use-workspace"
 import { useI18n } from "@/i18n/use-i18n"
 import { cn } from "@/lib/utils"
 
@@ -38,8 +43,9 @@ export function UserMenu({ variant }: UserMenuProps) {
   const { openDialog } = useDialogs()
   const profile = data?.profile
   const meta = useWorkspaceMeta()
+  const switchTo = useSwitchWorkspace()
   // Not an account: the subtitle names the browser-local demo workspace.
-  const workspace = meta ? t("workspace.short", { id: meta.workspaceId.slice(0, 4) }) : ""
+  const workspace = meta?.current?.name ?? ""
 
   const avatar = (
     <Avatar className="size-8 rounded-lg">
@@ -91,6 +97,34 @@ export function UserMenu({ variant }: UserMenuProps) {
           </span>
         </DropdownMenuLabel>
         <p className="px-2 pb-2 text-xs text-muted-foreground">{t("workspace.notAccount")}</p>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger disabled={!meta?.current}>
+            <Layers aria-hidden />
+            <span className="min-w-0 flex-1 truncate">{t("workspace.list")}</span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-60">
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{t("workspace.label")}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={meta?.current?.id ?? ""} onValueChange={(id) => void switchTo(id)}>
+              {meta?.workspaces.map((w) => (
+                <DropdownMenuRadioItem key={w.id} value={w.id}>
+                  <span className="truncate">{w.name}</span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => openDialog({ type: "workspaceName" })}>
+              <Plus aria-hidden />
+              {t("workspace.create")}
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link href="/settings#workspaces">
+                <Settings aria-hidden />
+                {t("workspace.manage")}
+              </Link>
+            </DropdownMenuItem>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
           <Link href="/settings">
