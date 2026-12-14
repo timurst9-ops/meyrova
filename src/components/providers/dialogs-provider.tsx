@@ -9,6 +9,7 @@ import { TransactionDialog } from "@/components/finance/transaction-dialog"
 import { TransferDialog } from "@/components/finance/transfer-dialog"
 import { ResetDemoDialog } from "@/components/layout/reset-demo-dialog"
 import { TaskDialog } from "@/components/tasks/task-dialog"
+import { useWorkspaceMeta } from "@/hooks/use-workspace"
 import { DialogsContext, type DialogRequest } from "./dialogs-context"
 
 export { useDialogs, editTransactionRequest, type DialogRequest } from "./dialogs-context"
@@ -18,6 +19,15 @@ export function DialogsProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<DialogRequest | null>(null)
   // Bumped on every open so each dialog mounts with a fresh form.
   const [session, setSession] = useState(0)
+
+  // A reset (here or in another tab) starts a new workspace: forms opened for
+  // the old one must not save into it, so close them.
+  const workspaceId = useWorkspaceMeta()?.workspaceId
+  const [shownWorkspace, setShownWorkspace] = useState(workspaceId)
+  if (workspaceId !== shownWorkspace) {
+    setShownWorkspace(workspaceId)
+    if (shownWorkspace !== undefined && active && active.type !== "reset") setActive(null)
+  }
 
   const openDialog = useCallback((request: DialogRequest) => {
     setSession((s) => s + 1)

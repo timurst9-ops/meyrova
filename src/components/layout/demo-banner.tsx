@@ -1,17 +1,39 @@
 "use client"
 
-import { FlaskConical, RotateCcw } from "lucide-react"
+import { FlaskConical, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react"
 import { useDialogs } from "@/components/providers/dialogs-context"
 import { Button } from "@/components/ui/button"
+import { useWorkspaceMeta } from "@/hooks/use-workspace"
 import { useI18n } from "@/i18n/use-i18n"
 
 /**
  * Always-visible demo notice. The app is a public demo: data is fictional,
- * lives only in this browser's localStorage, and can be reset at any time.
+ * lives only in this browser's Demo Workspace, and can be reset at any time.
+ * When a newer app version owns the stored data, this tab is read-only.
  */
 export function DemoBanner() {
   const { t } = useI18n()
   const { openDialog } = useDialogs()
+  const meta = useWorkspaceMeta()
+
+  if (meta?.status === "readonly") {
+    return (
+      <div role="alert" className="border-b border-warning/30 bg-warning/10">
+        <div className="mx-auto flex w-full max-w-[1400px] items-center gap-3 px-4 py-2 sm:px-6 lg:px-8">
+          <TriangleAlert className="size-4 shrink-0 text-warning" aria-hidden />
+          <p className="min-w-0 flex-1 text-xs">
+            <span className="font-medium">{t("workspace.readonlyTitle")}.</span>{" "}
+            <span className="text-muted-foreground">{t("workspace.readonlyBody")}</span>
+          </p>
+          <Button size="sm" className="h-7 shrink-0 px-2 text-xs" onClick={() => window.location.reload()}>
+            <RefreshCw aria-hidden />
+            {t("workspace.reload")}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div role="region" aria-label={t("demo.badge")} className="border-b bg-primary/[0.06]">
       <div className="mx-auto flex w-full max-w-[1400px] items-center gap-3 px-4 py-1.5 sm:px-6 lg:px-8">

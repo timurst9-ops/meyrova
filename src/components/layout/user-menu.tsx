@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAppData } from "@/hooks/use-app-data"
+import { useWorkspaceMeta } from "@/hooks/use-workspace"
 import { useI18n } from "@/i18n/use-i18n"
 import { cn } from "@/lib/utils"
 
@@ -36,6 +37,9 @@ export function UserMenu({ variant }: UserMenuProps) {
   const { t } = useI18n()
   const { openDialog } = useDialogs()
   const profile = data?.profile
+  const meta = useWorkspaceMeta()
+  // Not an account: the subtitle names the browser-local demo workspace.
+  const workspace = meta ? t("workspace.short", { id: meta.workspaceId.slice(0, 4) }) : ""
 
   const avatar = (
     <Avatar className="size-8 rounded-lg">
@@ -62,7 +66,7 @@ export function UserMenu({ variant }: UserMenuProps) {
               {profile ? (
                 <>
                   <span className="block truncate text-sm font-medium">{profile.name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{profile.email}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{workspace}</span>
                 </>
               ) : (
                 <>
@@ -83,9 +87,10 @@ export function UserMenu({ variant }: UserMenuProps) {
           {avatar}
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium text-foreground">{profile?.name}</span>
-            <span className="block truncate text-xs text-muted-foreground">{profile?.email}</span>
+            <span className="block truncate text-xs text-muted-foreground">{workspace}</span>
           </span>
         </DropdownMenuLabel>
+        <p className="px-2 pb-2 text-xs text-muted-foreground">{t("workspace.notAccount")}</p>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
           <Link href="/settings">

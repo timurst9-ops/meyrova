@@ -464,6 +464,7 @@ export type FinanceErrorCode =
   | "sameAccount"
   | "currencyMismatch"
   | "insufficientFunds"
+  | "notFound"
 
 export function validateAmount(amount: number): FinanceErrorCode | null {
   if (!Number.isFinite(amount) || amount <= 0) return "amountRequired"

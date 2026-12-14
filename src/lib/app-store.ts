@@ -1,4 +1,5 @@
 import { DATA_VERSION, createDemoData } from "@/data/demo-data"
+import { importLegacyAppData, migrateAppData } from "@/data/migrations"
 import { localeStore } from "@/i18n/locale-store"
 import type {
   Account,
@@ -21,55 +22,29 @@ import {
   type BudgetStatus,
   type FinanceErrorCode,
 } from "./finance"
-import { createPersistentStore } from "./persistent-store"
 import { clamp, createId } from "./utils"
-
-function hasCoreShape(d: Partial<AppData>): boolean {
-  return (
-    Array.isArray(d.tasks) &&
-    Array.isArray(d.transactions) &&
-    Array.isArray(d.events) &&
-    Array.isArray(d.notifications) &&
-    Array.isArray(d.chat) &&
-    typeof d.profile === "object"
-  )
-}
+import { createWorkspaceStore } from "./workspace/store"
 
 /**
- * Upgrades data saved by older versions instead of wiping it.
- * v1 → v2: adds accounts and budgets; existing transactions go to one card.
+ * The Demo Workspace: one document per browser profile, shared by its tabs.
+ * See lib/workspace/store.ts for the concurrency and migration rules.
  */
-function migrateData(raw: unknown): AppData | null {
-  if (!raw || typeof raw !== "object") return null
-  const d = raw as Partial<AppData> & { version?: number }
-  if (!hasCoreShape(d)) return null
-  if (d.version === DATA_VERSION && Array.isArray(d.accounts) && Array.isArray(d.budgets)) return d as AppData
-  if (d.version === 1) {
-    const accountId = "acc_main"
-    const account: Account = {
-      id: accountId,
-      name: { ru: "Основная карта", en: "Main card", uz: "Asosiy karta" }[localeStore.getSnapshot()],
-      type: "card",
-      currency: "UZS",
-      openingBalance: 0,
-      createdAt: new Date().toISOString(),
-    }
-    return {
-      ...(d as AppData),
-      version: DATA_VERSION,
-      accounts: [account],
-      budgets: [],
-      transactions: (d.transactions ?? []).map((t) => ({ ...t, accountId: t.accountId ?? accountId })),
-    }
-  }
-  return null
+export const appStore = createWorkspaceStore<AppData>({
+  dataVersion: DATA_VERSION,
+  createSeed: () => createDemoData(localeStore.getSnapshot()),
+  migrate: (data, fromVersion) => migrateAppData(data, fromVersion, localeStore.getSnapshot(), new Date().toISOString()),
+  importLegacy: (raw) => importLegacyAppData(raw, localeStore.getSnapshot(), new Date().toISOString()),
+})
+
+/** Id of the workspace this tab currently shows (changes on reset). */
+export function currentWorkspaceId(): string {
+  return appStore.getMeta().workspaceId
 }
 
-export const appStore = createPersistentStore<AppData>({
-  key: "meyrova:data",
-  createInitial: () => createDemoData(localeStore.getSnapshot()),
-  parse: migrateData,
-})
+/** Applies a change only if the workspace was not reset in the meantime. */
+function updateIn(workspaceId: string, updater: (d: AppData) => AppData) {
+  return appStore.set(updater, { workspaceId })
+}
 
 const update = appStore.set
 
@@ -124,6 +99,7 @@ export function setTaskProgress(id: string, value: number) {
 
 /** Deletes a task and returns a function that restores it (for undo). */
 export function deleteTask(id: string): () => void {
+  const ws = currentWorkspaceId()
   let removed: { task: Task; index: number } | undefined
   update((d) => {
     const index = d.tasks.findIndex((t) => t.id === id)
@@ -134,7 +110,7 @@ export function deleteTask(id: string): () => void {
   return () => {
     if (!removed) return
     const { task, index } = removed
-    update((d) => {
+    updateIn(ws, (d) => {
       if (d.tasks.some((t) => t.id === task.id)) return d
       const tasks = [...d.tasks]
       tasks.splice(Math.min(index, tasks.length), 0, task)
@@ -182,13 +158,17 @@ export function updateTransaction(id: string, patch: Partial<NewTransaction>): B
     const amountError = validateAmount(patch.amount)
     if (amountError) throw new FinanceError(amountError)
   }
-  return updateWithBudgetCheck((d) => ({
-    ...d,
-    transactions: d.transactions.map((t) => (t.id === id ? { ...t, ...patch, id } : t)).sort(byDateDesc),
-  }))
+  return updateWithBudgetCheck((d) => {
+    if (!d.transactions.some((t) => t.id === id)) throw new FinanceError("notFound")
+    return {
+      ...d,
+      transactions: d.transactions.map((t) => (t.id === id ? { ...t, ...patch, id } : t)).sort(byDateDesc),
+    }
+  })
 }
 
 export function deleteTransaction(id: string): () => void {
+  const ws = currentWorkspaceId()
   let removed: Transaction | undefined
   update((d) => {
     removed = d.transactions.find((t) => t.id === id)
@@ -197,7 +177,7 @@ export function deleteTransaction(id: string): () => void {
   return () => {
     if (!removed) return
     const tx = removed
-    update((d) =>
+    updateIn(ws, (d) =>
       d.transactions.some((t) => t.id === tx.id) ? d : { ...d, transactions: [tx, ...d.transactions].sort(byDateDesc) },
     )
   }
@@ -219,6 +199,7 @@ export interface NewTransfer {
 export function saveTransfer(input: NewTransfer, editId?: string): Transaction {
   let saved: Transaction | undefined
   update((d) => {
+    if (editId && !d.transactions.some((t) => t.id === editId)) throw new FinanceError("notFound")
     const error = validateTransfer(d, { ...input, excludeId: editId })
     if (error) throw new FinanceError(error)
     const tx: Transaction = {
@@ -265,7 +246,9 @@ export function addAccount(input: AccountInput): Account {
 
 /** Editing the balance adjusts the opening balance; history stays intact. */
 export function updateAccount(id: string, input: AccountInput) {
-  update((d) => ({
+  update((d) => {
+    if (!d.accounts.some((a) => a.id === id)) throw new FinanceError("notFound")
+    return {
     ...d,
     accounts: d.accounts.map((a) =>
       a.id === id
@@ -279,11 +262,13 @@ export function updateAccount(id: string, input: AccountInput) {
           }
         : a,
     ),
-  }))
+    }
+  })
 }
 
 /** Deletes an account together with its transactions; returns an undo. */
 export function deleteAccount(id: string): () => void {
+  const ws = currentWorkspaceId()
   let snapshot: { account: Account; index: number; transactions: Transaction[] } | undefined
   update((d) => {
     const index = d.accounts.findIndex((a) => a.id === id)
@@ -299,7 +284,7 @@ export function deleteAccount(id: string): () => void {
   return () => {
     if (!snapshot) return
     const { account, index, transactions } = snapshot
-    update((d) => {
+    updateIn(ws, (d) => {
       if (d.accounts.some((a) => a.id === account.id)) return d
       const accounts = [...d.accounts]
       accounts.splice(Math.min(index, accounts.length), 0, account)
@@ -332,6 +317,7 @@ export function setCategoryBudget(category: ExpenseCategory, limit: number) {
 }
 
 export function removeCategoryBudget(category: ExpenseCategory): () => void {
+  const ws = currentWorkspaceId()
   let removed: CategoryBudget | undefined
   update((d) => {
     removed = d.budgets.find((b) => b.category === category)
@@ -340,7 +326,7 @@ export function removeCategoryBudget(category: ExpenseCategory): () => void {
   return () => {
     if (!removed) return
     const budget = removed
-    update((d) => (d.budgets.some((b) => b.category === budget.category) ? d : { ...d, budgets: [...d.budgets, budget] }))
+    updateIn(ws, (d) => (d.budgets.some((b) => b.category === budget.category) ? d : { ...d, budgets: [...d.budgets, budget] }))
   }
 }
 
@@ -362,6 +348,7 @@ export function addEvent(input: NewEvent): CalendarEvent {
 }
 
 export function deleteEvent(id: string): () => void {
+  const ws = currentWorkspaceId()
   let removed: CalendarEvent | undefined
   update((d) => {
     removed = d.events.find((e) => e.id === id)
@@ -370,7 +357,7 @@ export function deleteEvent(id: string): () => void {
   return () => {
     if (!removed) return
     const ev = removed
-    update((d) => (d.events.some((e) => e.id === ev.id) ? d : { ...d, events: [...d.events, ev] }))
+    updateIn(ws, (d) => (d.events.some((e) => e.id === ev.id) ? d : { ...d, events: [...d.events, ev] }))
   }
 }
 
@@ -393,9 +380,11 @@ export function clearNotifications() {
 
 /* -------------------------------- Chat ------------------------------- */
 
-export function appendChatMessage(role: ChatMessage["role"], text: string): ChatMessage {
+export function appendChatMessage(role: ChatMessage["role"], text: string, workspaceId?: string): ChatMessage {
   const message: ChatMessage = { id: createId("msg"), role, text, createdAt: new Date().toISOString() }
-  update((d) => ({ ...d, chat: [...d.chat, message] }))
+  const add = (d: AppData) => ({ ...d, chat: [...d.chat, message] })
+  if (workspaceId) updateIn(workspaceId, add)
+  else update(add)
   return message
 }
 
@@ -409,6 +398,10 @@ export function updateProfile(patch: Partial<Profile>) {
   update((d) => ({ ...d, profile: { ...d.profile, ...patch } }))
 }
 
+/** Starts a fresh Demo Workspace; pending undo/replies of the old one are ignored. */
 export function resetDemoData() {
-  appStore.replace(createDemoData(localeStore.getSnapshot()))
+  appStore.reset(createDemoData(localeStore.getSnapshot()))
 }
+
+export const listBackups = () => appStore.listBackups()
+export const restoreBackup = (key: string) => appStore.restoreBackup(key)

@@ -1,5 +1,7 @@
 /**
- * Minimal localStorage-backed store designed for useSyncExternalStore.
+ * Minimal localStorage-backed store for small settings (the UI language).
+ * Reads never write: the default is kept in memory until the user changes it.
+ * App data uses the Demo Workspace store (lib/workspace/store.ts) instead.
  * The server snapshot is always `null`, so components render a loading
  * state during SSR/prerender and switch to persisted data after hydration
  * without hydration mismatches.
@@ -35,19 +37,12 @@ export function createPersistentStore<T>(options: {
       const raw = window.localStorage.getItem(key)
       if (raw) {
         const parsed = parse(JSON.parse(raw))
-        if (parsed !== null) {
-          // Persist migrations (parse may upgrade an older shape).
-          const serialized = JSON.stringify(parsed)
-          if (serialized !== raw) window.localStorage.setItem(key, serialized)
-          return parsed
-        }
+        if (parsed !== null) return parsed
       }
     } catch {
-      // Corrupted JSON — fall through to a fresh seed.
+      // Corrupted JSON or storage unavailable — fall back to the default.
     }
-    const initial = createInitial()
-    write(initial)
-    return initial
+    return createInitial()
   }
 
   function emit() {
@@ -55,15 +50,26 @@ export function createPersistentStore<T>(options: {
   }
 
   function onStorage(event: StorageEvent) {
-    if (event.key !== key) return
-    state = read()
+    if (event.key !== key && event.key !== null) return
+    resync()
+  }
+
+  /** Picks up changes made by other tabs while no listener was attached. */
+  function resync() {
+    if (state === undefined) return
+    const next = read()
+    if (JSON.stringify(next) === JSON.stringify(state)) return
+    state = next
     emit()
   }
 
   return {
     subscribe(listener) {
       listeners.add(listener)
-      if (listeners.size === 1) window.addEventListener("storage", onStorage)
+      if (listeners.size === 1) {
+        window.addEventListener("storage", onStorage)
+        queueMicrotask(resync)
+      }
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0) window.removeEventListener("storage", onStorage)

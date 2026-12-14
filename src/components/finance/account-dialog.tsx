@@ -16,12 +16,13 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useAppData } from "@/hooks/use-app-data"
 import { useI18n } from "@/i18n/use-i18n"
-import { addAccount, updateAccount } from "@/lib/app-store"
+import { FinanceError, addAccount, updateAccount } from "@/lib/app-store"
 import { ACCOUNT_TYPES, ACCOUNT_TYPE_STYLE } from "@/lib/categories"
 import { CURRENCIES, MAX_AMOUNT, accountBalances } from "@/lib/finance"
 import { cn } from "@/lib/utils"
 import type { Account, AccountType, CurrencyCode } from "@/types"
 import { AmountInput } from "./amount-input"
+import { financeErrorMessage } from "./finance-feedback"
 
 interface AccountDialogProps {
   open: boolean
@@ -55,7 +56,13 @@ export function AccountDialog({ open, onOpenChange, account }: AccountDialogProp
     if (nextErrors.name || nextErrors.balance) return
     const input = { name: name.trim(), institution: institution.trim() || undefined, type, currency, balance: balanceValue }
     if (account) {
-      updateAccount(account.id, input)
+      try {
+        updateAccount(account.id, input)
+      } catch (error) {
+        toast.error(error instanceof FinanceError ? financeErrorMessage(error.code, t) : t("financeErrors.generic"))
+        onOpenChange(false)
+        return
+      }
       toast.success(t("accounts.updated"), { description: input.name })
     } else {
       addAccount(input)

@@ -1,6 +1,6 @@
 "use client"
 
-import { Database, Palette, RotateCcw, UserRound } from "lucide-react"
+import { Database, Palette, UserRound } from "lucide-react"
 import { useTheme } from "next-themes"
 import { useState, type FormEvent } from "react"
 import { toast } from "sonner"
@@ -10,7 +10,7 @@ import { SegmentedControl } from "@/components/common/segmented-control"
 import { WidgetCard } from "@/components/common/widget-card"
 import { WidgetSkeleton } from "@/components/common/widget-skeleton"
 import { THEME_OPTIONS } from "@/components/layout/theme-switcher"
-import { useDialogs } from "@/components/providers/dialogs-provider"
+import { WorkspacePanel } from "@/components/layout/workspace-panel"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAppData } from "@/hooks/use-app-data"
@@ -95,7 +95,6 @@ function ProfileForm({ profile }: { profile: Profile }) {
 export function SettingsView() {
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
-  const { openDialog } = useDialogs()
   const data = useAppData()
 
   return (
@@ -138,13 +137,7 @@ export function SettingsView() {
       </WidgetCard>
 
       <WidgetCard title={t("settings.data")} icon={Database} index={2}>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">{t("settings.dataHint")}</p>
-          <Button variant="outline" size="lg" className="shrink-0" onClick={() => openDialog({ type: "reset" })}>
-            <RotateCcw aria-hidden />
-            {t("profile.resetDemo")}
-          </Button>
-        </div>
+        <WorkspacePanel />
       </WidgetCard>
     </div>
   )
