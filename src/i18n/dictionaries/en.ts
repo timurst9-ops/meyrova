@@ -270,7 +270,7 @@ export const en: Dictionary = {
     share: "{percent}% of total",
     empty: "No accounts yet",
     emptyHint: "Add a card, cash or a savings account.",
-    rateNote: "Demo rate for totals: 1 USD = {usd} UZS, 1 EUR = {eur} UZS",
+    rateNote: "Fixed demo rate for totals, not a market rate: 1 USD = {usd} UZS, 1 EUR = {eur} UZS",
     fictional: "Banks are fictional — there are no real integrations.",
     actions: "Account actions",
     type: {

@@ -270,7 +270,7 @@ export const uz: Dictionary = {
     share: "Umumiyning {percent}%",
     empty: "Hozircha hisoblar yo'q",
     emptyHint: "Karta, naqd pul yoki jamg'arma hisobini qo'shing.",
-    rateNote: "Jami uchun demo kurs: 1 USD = {usd} so'm, 1 EUR = {eur} so'm",
+    rateNote: "Jami uchun qat'iy demo kurs, bozor kursi emas: 1 USD = {usd} so'm, 1 EUR = {eur} so'm",
     fictional: "Banklar xayoliy — haqiqiy integratsiyalar yo'q.",
     actions: "Hisob amallari",
     type: {
