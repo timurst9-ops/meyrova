@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * MEYROVA design tokens.
+ * Light: warm white, soft grey surfaces, restrained lavender/indigo accent.
+ * Dark: graphite, elevated dark surfaces, subtle lavender/indigo accent.
+ */
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-sans);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --shadow-card: var(--shadow-card);
+  --shadow-elevated: var(--shadow-elevated);
+}
+
+:root {
+  --radius: 0.75rem;
+
+  --background: oklch(0.985 0.004 85);
+  --foreground: oklch(0.21 0.012 280);
+  --card: oklch(0.998 0.002 85);
+  --card-foreground: oklch(0.21 0.012 280);
+  --popover: oklch(0.998 0.002 85);
+  --popover-foreground: oklch(0.21 0.012 280);
+  --primary: oklch(0.53 0.16 283);
+  --primary-foreground: oklch(0.99 0.004 285);
+  --secondary: oklch(0.958 0.005 85);
+  --secondary-foreground: oklch(0.27 0.012 280);
+  --muted: oklch(0.958 0.005 85);
+  --muted-foreground: oklch(0.52 0.012 280);
+  --accent: oklch(0.948 0.022 286);
+  --accent-foreground: oklch(0.4 0.13 283);
+  --destructive: oklch(0.58 0.2 25);
+  --success: oklch(0.6 0.13 162);
+  --warning: oklch(0.72 0.14 70);
+  --border: oklch(0.912 0.006 85);
+  --input: oklch(0.9 0.006 85);
+  --ring: oklch(0.62 0.14 283);
+
+  --chart-1: oklch(0.55 0.16 283);
+  --chart-2: oklch(0.72 0.11 300);
+  --chart-3: oklch(0.66 0.11 172);
+  --chart-4: oklch(0.76 0.13 72);
+  --chart-5: oklch(0.65 0.16 15);
+
+  --sidebar: oklch(0.972 0.005 85);
+  --sidebar-foreground: oklch(0.3 0.012 280);
+  --sidebar-primary: oklch(0.53 0.16 283);
+  --sidebar-primary-foreground: oklch(0.99 0.004 285);
+  --sidebar-accent: oklch(0.935 0.008 85);
+  --sidebar-accent-foreground: oklch(0.21 0.012 280);
+  --sidebar-border: oklch(0.912 0.006 85);
+  --sidebar-ring: oklch(0.62 0.14 283);
+
+  --shadow-card: 0 1px 2px oklch(0.3 0.02 280 / 4%), 0 1px 1px oklch(0.3 0.02 280 / 3%);
+  --shadow-elevated: 0 8px 24px -8px oklch(0.3 0.04 280 / 14%), 0 2px 6px oklch(0.3 0.02 280 / 5%);
+  --glow: oklch(0.53 0.16 283 / 12%);
+}
+
+.dark {
+  --background: oklch(0.163 0.006 276);
+  --foreground: oklch(0.955 0.004 276);
+  --card: oklch(0.198 0.007 276);
+  --card-foreground: oklch(0.955 0.004 276);
+  --popover: oklch(0.215 0.008 276);
+  --popover-foreground: oklch(0.955 0.004 276);
+  --primary: oklch(0.73 0.12 286);
+  --primary-foreground: oklch(0.18 0.03 283);
+  --secondary: oklch(0.245 0.008 276);
+  --secondary-foreground: oklch(0.93 0.004 276);
+  --muted: oklch(0.245 0.008 276);
+  --muted-foreground: oklch(0.68 0.012 276);
+  --accent: oklch(0.27 0.03 285);
+  --accent-foreground: oklch(0.88 0.06 286);
+  --destructive: oklch(0.68 0.18 22);
+  --success: oklch(0.72 0.13 162);
+  --warning: oklch(0.8 0.13 75);
+  --border: oklch(1 0 0 / 8%);
+  --input: oklch(1 0 0 / 12%);
+  --ring: oklch(0.66 0.12 286);
+
+  --chart-1: oklch(0.73 0.12 286);
+  --chart-2: oklch(0.6 0.12 300);
+  --chart-3: oklch(0.72 0.11 172);
+  --chart-4: oklch(0.8 0.12 75);
+  --chart-5: oklch(0.7 0.15 15);
+
+  --sidebar: oklch(0.178 0.007 276);
+  --sidebar-foreground: oklch(0.82 0.006 276);
+  --sidebar-primary: oklch(0.73 0.12 286);
+  --sidebar-primary-foreground: oklch(0.18 0.03 283);
+  --sidebar-accent: oklch(0.235 0.009 276);
+  --sidebar-accent-foreground: oklch(0.96 0.004 276);
+  --sidebar-border: oklch(1 0 0 / 7%);
+  --sidebar-ring: oklch(0.66 0.12 286);
+
+  --shadow-card: 0 1px 2px oklch(0 0 0 / 30%);
+  --shadow-elevated: 0 12px 32px -12px oklch(0 0 0 / 60%), 0 2px 6px oklch(0 0 0 / 30%);
+  --glow: oklch(0.73 0.12 286 / 10%);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "cv11", "ss01";
+    text-rendering: optimizeLegibility;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--primary) 25%, transparent);
+  }
+  /* Native date/time pickers follow the theme */
+  .dark input[type="date"],
+  .dark input[type="time"] {
+    color-scheme: dark;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--foreground) 15%, transparent) transparent;
+  }
+  .bg-glow {
+    background-image: radial-gradient(120% 80% at 100% 0%, var(--glow), transparent 60%);
+  }
+}
