@@ -1,29 +1,31 @@
 "use client"
 
 import { AnimatePresence } from "framer-motion"
-import { ArrowDownLeft, ArrowUpRight, PieChart as PieIcon, Receipt, Scale, TrendingUp, Wallet, type LucideIcon } from "lucide-react"
-import { useState, type ReactNode } from "react"
+import { ArrowRight, ArrowUpRight, CreditCard, PieChart as PieIcon, PiggyBank, Plus, Receipt, Scale, TrendingUp, Wallet, type LucideIcon } from "lucide-react"
+import Link from "next/link"
+import type { ReactNode } from "react"
 import { EmptyState } from "@/components/common/empty-state"
-import { PageHeader } from "@/components/common/page-header"
 import { WidgetCard } from "@/components/common/widget-card"
 import { WidgetSkeleton } from "@/components/common/widget-skeleton"
+import { AccountCard } from "@/components/finance/account-card"
+import { BudgetRow } from "@/components/finance/budget-row"
 import { CategoryBreakdown } from "@/components/finance/category-breakdown"
+import { FinanceHeader } from "@/components/finance/finance-header"
 import { SpendingChart } from "@/components/finance/spending-chart"
 import { StatDelta } from "@/components/finance/stat-delta"
 import { TransactionItem } from "@/components/finance/transaction-item"
-import { useDialogs } from "@/components/providers/dialogs-provider"
+import { useDialogs } from "@/components/providers/dialogs-context"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAppData } from "@/hooks/use-app-data"
 import { useNow } from "@/hooks/use-now"
 import { useI18n } from "@/i18n/use-i18n"
+import { getAccountSummaries, getBudgetStatuses, getMonthSummary, percentChange } from "@/lib/finance"
 import { capitalize, formatDate, formatMoney } from "@/lib/format"
-import { getMonthSummary, percentChange } from "@/lib/selectors"
 import { cn } from "@/lib/utils"
-import type { TransactionType } from "@/types"
+import { LEVEL_STYLE } from "@/components/finance/budget-row"
 
-function SummaryCard({ icon: Icon, label, value, tint, children, index }: { icon: LucideIcon; label: string; value: string; tint: string; children?: ReactNode; index: number }) {
+export function SummaryCard({ icon: Icon, label, value, tint, children, index }: { icon: LucideIcon; label: string; value: string; tint: string; children?: ReactNode; index: number }) {
   return (
     <WidgetCard index={index}>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -35,9 +37,21 @@ function SummaryCard({ icon: Icon, label, value, tint, children, index }: { icon
         </span>
         {label}
       </div>
-      <p className="mt-3 truncate text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">{value}</p>
+      <p className="mt-3 truncate text-xl font-semibold tracking-tight tabular-nums sm:text-2xl xl:text-xl 2xl:text-2xl" title={value}>{value}</p>
       <div className="mt-1.5 min-h-5">{children}</div>
     </WidgetCard>
+  )
+}
+
+function OpenLink({ href }: { href: string }) {
+  const { t } = useI18n()
+  return (
+    <Button variant="ghost" size="sm" asChild>
+      <Link href={href}>
+        {t("dashboard.open")}
+        <ArrowRight aria-hidden />
+      </Link>
+    </Button>
   )
 }
 
@@ -46,25 +60,11 @@ export function FinanceView() {
   const { openDialog } = useDialogs()
   const data = useAppData()
   const now = useNow()
-  const [filter, setFilter] = useState<"all" | TransactionType>("all")
-
-  const actions = (
-    <>
-      <Button size="lg" variant="outline" onClick={() => openDialog({ type: "transaction", transactionType: "income" })}>
-        <ArrowDownLeft aria-hidden />
-        {t("finance.addIncome")}
-      </Button>
-      <Button size="lg" onClick={() => openDialog({ type: "transaction", transactionType: "expense" })}>
-        <ArrowUpRight aria-hidden />
-        {t("finance.addExpense")}
-      </Button>
-    </>
-  )
 
   if (!data || !now) {
     return (
       <div className="flex flex-col gap-6">
-        <PageHeader title={t("finance.title")} description={t("finance.subtitle")} actions={actions} />
+        <FinanceHeader title={t("finance.title")} description={t("finance.subtitle")} />
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {Array.from({ length: 4 }, (_, i) => <WidgetSkeleton key={i} rows={1} />)}
         </div>
@@ -73,18 +73,21 @@ export function FinanceView() {
     )
   }
 
-  const summary = getMonthSummary(data.transactions, now, data.profile.monthlyBudget)
+  const summary = getMonthSummary(data, now)
+  const { accounts, totalUZS } = getAccountSummaries(data)
+  const budgets = getBudgetStatuses(data, now)
   const month = capitalize(formatDate(now, "LLLL yyyy", locale))
-  const list = data.transactions.filter((tx) => filter === "all" || tx.type === filter).slice(0, 30)
+  const recent = data.transactions.slice(0, 8)
+  const overall = budgets.overall
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={t("finance.title")} description={`${t("finance.subtitle")} · ${month}`} actions={actions} />
+      <FinanceHeader title={t("finance.title")} description={`${t("finance.subtitle")} · ${month}`} />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <SummaryCard index={0} icon={Scale} label={t("finance.balance")} value={formatMoney(summary.balance, locale)} tint="var(--chart-1)">
+        <SummaryCard index={0} icon={Wallet} label={t("accounts.total")} value={formatMoney(totalUZS, locale)} tint="var(--chart-1)">
           <span className="text-xs text-muted-foreground">
-            {t("finance.savingsRate")}: <span className="font-medium text-foreground">{summary.savingsRate}%</span>
+            {t("financeNav.accounts")}: <span className="font-medium text-foreground">{accounts.length}</span>
           </span>
         </SummaryCard>
         <SummaryCard index={1} icon={TrendingUp} label={t("finance.income")} value={formatMoney(summary.income, locale)} tint="var(--chart-3)">
@@ -93,19 +96,45 @@ export function FinanceView() {
         <SummaryCard index={2} icon={ArrowUpRight} label={t("finance.expenses")} value={formatMoney(summary.expenses, locale)} tint="var(--chart-5)">
           <StatDelta value={percentChange(summary.expenses, summary.prevExpenses)} goodWhenUp={false} label={t("finance.vsLastMonth")} />
         </SummaryCard>
-        <SummaryCard index={3} icon={Wallet} label={t("finance.budget")} value={formatMoney(data.profile.monthlyBudget, locale)} tint="var(--chart-4)">
-          <div className="flex items-center gap-2">
-            <Progress value={Math.min(100, summary.budgetUsed)} className={cn("h-1.5 flex-1", summary.budgetUsed > 100 && "[&>[data-slot=progress-indicator]]:bg-destructive")} aria-label={t("finance.budgetUsed", { percent: summary.budgetUsed })} />
-            <span className="text-xs text-muted-foreground tabular-nums">{summary.budgetUsed}%</span>
-          </div>
+        <SummaryCard index={3} icon={Scale} label={t("finance.balance")} value={formatMoney(summary.balance, locale, { signed: true })} tint="var(--chart-4)">
+          <span className="text-xs text-muted-foreground">
+            {t("finance.savingsRate")}: <span className="font-medium text-foreground">{summary.savingsRate}%</span>
+          </span>
         </SummaryCard>
       </div>
 
+      <WidgetCard title={t("accounts.title")} icon={CreditCard} index={4} action={<OpenLink href="/finance/accounts" />}>
+        {accounts.length === 0 ? (
+          <EmptyState
+            icon={CreditCard}
+            title={t("accounts.empty")}
+            description={t("accounts.emptyHint")}
+            action={<Button onClick={() => openDialog({ type: "account" })}>{t("accounts.add")}</Button>}
+          />
+        ) : (
+          <div className="scrollbar-thin -mx-1 flex gap-3 overflow-x-auto px-1 pb-1">
+            {accounts.map((a) => (
+              <div key={a.account.id} className="flex-1">
+                <AccountCard summary={a} compact />
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => openDialog({ type: "account" })}
+              className="flex min-w-[9rem] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-sm text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <Plus className="size-4" aria-hidden />
+              {t("accounts.add")}
+            </button>
+          </div>
+        )}
+      </WidgetCard>
+
       <div className="grid gap-4 xl:grid-cols-12">
-        <WidgetCard title={t("finance.dailySpending")} icon={TrendingUp} index={4} className="xl:col-span-7">
+        <WidgetCard title={t("finance.dailySpending")} icon={TrendingUp} index={5} className="xl:col-span-7">
           <SpendingChart daily={summary.daily} height={240} />
         </WidgetCard>
-        <WidgetCard title={t("finance.byCategory")} icon={PieIcon} index={5} className="xl:col-span-5">
+        <WidgetCard title={t("finance.byCategory")} icon={PieIcon} index={6} className="xl:col-span-5">
           {summary.byCategory.length === 0 ? (
             <EmptyState icon={PieIcon} title={t("finance.empty")} description={t("finance.emptyHint")} />
           ) : (
@@ -114,42 +143,52 @@ export function FinanceView() {
         </WidgetCard>
       </div>
 
-      <WidgetCard
-        title={t("dashboard.recentTransactions")}
-        icon={Receipt}
-        index={6}
-        action={
-          <Tabs value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
-            <TabsList className="h-8">
-              <TabsTrigger value="all" className="px-2 text-xs">{t("finance.all")}</TabsTrigger>
-              <TabsTrigger value="income" className="px-2 text-xs">{t("finance.income")}</TabsTrigger>
-              <TabsTrigger value="expense" className="px-2 text-xs">{t("finance.expenses")}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        }
-      >
-        {list.length === 0 ? (
-          <EmptyState
-            size="md"
-            icon={Receipt}
-            title={t("finance.empty")}
-            description={t("finance.emptyHint")}
-            action={
-              <Button onClick={() => openDialog({ type: "transaction" })}>
-                {t("finance.addTransaction")}
-              </Button>
-            }
-          />
-        ) : (
-          <ul className="-mx-2 flex flex-col">
-            <AnimatePresence initial={false} mode="popLayout">
-              {list.map((tx) => (
-                <TransactionItem key={tx.id} tx={tx} deletable />
-              ))}
-            </AnimatePresence>
-          </ul>
-        )}
-      </WidgetCard>
+      <div className="grid gap-4 xl:grid-cols-12">
+        <WidgetCard title={t("budgets.title")} icon={PiggyBank} index={7} className="xl:col-span-5" action={<OpenLink href="/finance/budgets" />}>
+          <div className="flex flex-col gap-4">
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  {t("budgets.monthly")}: {formatMoney(overall.limit, locale)}
+                </span>
+                <span className={cn("font-medium tabular-nums", overall.level !== "ok" && LEVEL_STYLE[overall.level].text)}>
+                  {t("finance.budgetUsed", { percent: overall.percent })}
+                </span>
+              </div>
+              <Progress
+                value={Math.min(100, overall.percent)}
+                aria-label={t("finance.budgetUsed", { percent: overall.percent })}
+                className={cn("h-2", LEVEL_STYLE[overall.level].bar)}
+              />
+            </div>
+            {budgets.categories.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t("budgets.emptyHint")}</p>
+            ) : (
+              budgets.categories.slice(0, 4).map((s) => <BudgetRow key={s.category} status={s} compact />)
+            )}
+          </div>
+        </WidgetCard>
+
+        <WidgetCard title={t("dashboard.recentTransactions")} icon={Receipt} index={8} className="xl:col-span-7" action={<OpenLink href="/finance/transactions" />}>
+          {recent.length === 0 ? (
+            <EmptyState
+              size="md"
+              icon={Receipt}
+              title={t("finance.empty")}
+              description={t("finance.emptyHint")}
+              action={<Button onClick={() => openDialog({ type: "transaction" })}>{t("finance.addTransaction")}</Button>}
+            />
+          ) : (
+            <ul className="-mx-2 flex flex-col">
+              <AnimatePresence initial={false} mode="popLayout">
+                {recent.map((tx) => (
+                  <TransactionItem key={tx.id} tx={tx} editable />
+                ))}
+              </AnimatePresence>
+            </ul>
+          )}
+        </WidgetCard>
+      </div>
     </div>
   )
 }

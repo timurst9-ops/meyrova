@@ -1,25 +1,19 @@
 "use client"
 
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { EventDialog } from "@/components/events/event-dialog"
+import { AccountDeleteDialog } from "@/components/finance/account-delete-dialog"
+import { AccountDialog } from "@/components/finance/account-dialog"
+import { BudgetDialog, MonthlyBudgetDialog } from "@/components/finance/budget-dialog"
 import { TransactionDialog } from "@/components/finance/transaction-dialog"
+import { TransferDialog } from "@/components/finance/transfer-dialog"
 import { ResetDemoDialog } from "@/components/layout/reset-demo-dialog"
 import { TaskDialog } from "@/components/tasks/task-dialog"
-import type { TransactionType } from "@/types"
+import { DialogsContext, type DialogRequest } from "./dialogs-context"
 
-type DialogRequest =
-  | { type: "task" }
-  | { type: "transaction"; transactionType?: TransactionType }
-  | { type: "event" }
-  | { type: "reset" }
+export { useDialogs, editTransactionRequest, type DialogRequest } from "./dialogs-context"
 
-interface DialogsContextValue {
-  openDialog: (request: DialogRequest) => void
-}
-
-const DialogsContext = createContext<DialogsContextValue | null>(null)
-
-/** Hosts the app-wide create dialogs so any button can open them. */
+/** Hosts the app-wide create/edit dialogs so any button can open them. */
 export function DialogsProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<DialogRequest | null>(null)
   // Bumped on every open so each dialog mounts with a fresh form.
@@ -35,25 +29,46 @@ export function DialogsProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(() => ({ openDialog }), [openDialog])
+  const req = active
 
   return (
     <DialogsContext.Provider value={value}>
       {children}
-      <TaskDialog key={`task-${session}`} open={active?.type === "task"} onOpenChange={onOpenChange} />
+      <TaskDialog key={`task-${session}`} open={req?.type === "task"} onOpenChange={onOpenChange} />
       <TransactionDialog
         key={`tx-${session}`}
-        open={active?.type === "transaction"}
+        open={req?.type === "transaction"}
         onOpenChange={onOpenChange}
-        defaultType={active?.type === "transaction" ? (active.transactionType ?? "expense") : "expense"}
+        defaultType={req?.type === "transaction" ? (req.transactionType ?? "expense") : "expense"}
+        transaction={req?.type === "transaction" ? req.transaction : undefined}
+        defaultAccountId={req?.type === "transaction" ? req.accountId : undefined}
       />
-      <EventDialog key={`event-${session}`} open={active?.type === "event"} onOpenChange={onOpenChange} />
-      <ResetDemoDialog open={active?.type === "reset"} onOpenChange={onOpenChange} />
+      <TransferDialog
+        key={`tr-${session}`}
+        open={req?.type === "transfer"}
+        onOpenChange={onOpenChange}
+        transaction={req?.type === "transfer" ? req.transaction : undefined}
+        defaultFromId={req?.type === "transfer" ? req.fromAccountId : undefined}
+      />
+      <AccountDialog
+        key={`acc-${session}`}
+        open={req?.type === "account"}
+        onOpenChange={onOpenChange}
+        account={req?.type === "account" ? req.account : undefined}
+      />
+      <AccountDeleteDialog
+        account={req?.type === "accountDelete" ? req.account : null}
+        onOpenChange={onOpenChange}
+      />
+      <BudgetDialog
+        key={`bud-${session}`}
+        open={req?.type === "budget"}
+        onOpenChange={onOpenChange}
+        category={req?.type === "budget" ? req.category : undefined}
+      />
+      <MonthlyBudgetDialog key={`mb-${session}`} open={req?.type === "monthlyBudget"} onOpenChange={onOpenChange} />
+      <EventDialog key={`event-${session}`} open={req?.type === "event"} onOpenChange={onOpenChange} />
+      <ResetDemoDialog open={req?.type === "reset"} onOpenChange={onOpenChange} />
     </DialogsContext.Provider>
   )
-}
-
-export function useDialogs(): DialogsContextValue {
-  const ctx = useContext(DialogsContext)
-  if (!ctx) throw new Error("useDialogs must be used within DialogsProvider")
-  return ctx
 }

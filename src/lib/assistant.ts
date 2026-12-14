@@ -1,7 +1,8 @@
 import type { TFunction } from "@/i18n"
 import type { AppData, Locale } from "@/types"
 import { formatMoney, formatRelativeDay, formatTime } from "./format"
-import { getMonthSummary, getTodayEvents, getTodayTasks, getUpcomingEvents, eventStart } from "./selectors"
+import { getMonthSummary } from "./finance"
+import { getTodayEvents, getTodayTasks, getUpcomingEvents, eventStart } from "./selectors"
 
 type Intent = "today" | "spending" | "events" | "plan" | "fallback"
 
@@ -41,7 +42,7 @@ export function generateReply(text: string, data: AppData, now: Date, locale: Lo
       })
     }
     case "spending": {
-      const summary = getMonthSummary(data.transactions, now, data.profile.monthlyBudget)
+      const summary = getMonthSummary(data, now)
       if (summary.expenses === 0) return t("assistant.replies.spendingNone")
       const top = summary.byCategory[0]
       return t("assistant.replies.spending", {

@@ -1,6 +1,6 @@
 "use client"
 
-import { ArrowDownLeft, ArrowUpRight, CalendarPlus, ListPlus, Plus } from "lucide-react"
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CalendarPlus, ListPlus, Plus } from "lucide-react"
 import { useDialogs } from "@/components/providers/dialogs-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -38,6 +38,10 @@ export function QuickAddMenu() {
         <DropdownMenuItem onSelect={() => openDialog({ type: "transaction", transactionType: "income" })}>
           <ArrowDownLeft aria-hidden />
           {t("quick.income")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => openDialog({ type: "transfer" })}>
+          <ArrowLeftRight aria-hidden />
+          {t("transfer.action")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

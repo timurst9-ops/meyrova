@@ -1,21 +1,31 @@
 import { DATA_VERSION, createDemoData } from "@/data/demo-data"
 import { localeStore } from "@/i18n/locale-store"
 import type {
+  Account,
   AppData,
+  AppNotification,
   CalendarEvent,
+  CategoryBudget,
   ChatMessage,
+  ExpenseCategory,
   Profile,
   Task,
   Transaction,
 } from "@/types"
+import {
+  budgetLevelChanges,
+  getBudgetStatuses,
+  openingBalanceFor,
+  validateAmount,
+  validateTransfer,
+  type BudgetStatus,
+  type FinanceErrorCode,
+} from "./finance"
 import { createPersistentStore } from "./persistent-store"
 import { clamp, createId } from "./utils"
 
-function isAppData(raw: unknown): raw is AppData {
-  if (!raw || typeof raw !== "object") return false
-  const d = raw as Partial<AppData>
+function hasCoreShape(d: Partial<AppData>): boolean {
   return (
-    d.version === DATA_VERSION &&
     Array.isArray(d.tasks) &&
     Array.isArray(d.transactions) &&
     Array.isArray(d.events) &&
@@ -25,10 +35,40 @@ function isAppData(raw: unknown): raw is AppData {
   )
 }
 
+/**
+ * Upgrades data saved by older versions instead of wiping it.
+ * v1 → v2: adds accounts and budgets; existing transactions go to one card.
+ */
+function migrateData(raw: unknown): AppData | null {
+  if (!raw || typeof raw !== "object") return null
+  const d = raw as Partial<AppData> & { version?: number }
+  if (!hasCoreShape(d)) return null
+  if (d.version === DATA_VERSION && Array.isArray(d.accounts) && Array.isArray(d.budgets)) return d as AppData
+  if (d.version === 1) {
+    const accountId = "acc_main"
+    const account: Account = {
+      id: accountId,
+      name: { ru: "Основная карта", en: "Main card", uz: "Asosiy karta" }[localeStore.getSnapshot()],
+      type: "card",
+      currency: "UZS",
+      openingBalance: 0,
+      createdAt: new Date().toISOString(),
+    }
+    return {
+      ...(d as AppData),
+      version: DATA_VERSION,
+      accounts: [account],
+      budgets: [],
+      transactions: (d.transactions ?? []).map((t) => ({ ...t, accountId: t.accountId ?? accountId })),
+    }
+  }
+  return null
+}
+
 export const appStore = createPersistentStore<AppData>({
   key: "meyrova:data",
   createInitial: () => createDemoData(localeStore.getSnapshot()),
-  parse: (raw) => (isAppData(raw) ? raw : null),
+  parse: migrateData,
 })
 
 const update = appStore.set
@@ -103,17 +143,49 @@ export function deleteTask(id: string): () => void {
   }
 }
 
-/* ---------------------------- Transactions --------------------------- */
+/* ------------------------------ Finance ------------------------------ */
+
+/** Thrown when a finance action is rejected; `code` maps to finance.errors.* */
+export class FinanceError extends Error {
+  constructor(public code: FinanceErrorCode) {
+    super(code)
+  }
+}
+
+/** Applies a finance change and reports budgets that crossed 80% / 100%. */
+function updateWithBudgetCheck(mutate: (d: AppData) => AppData): BudgetStatus[] {
+  let alerts: BudgetStatus[] = []
+  update((d) => {
+    const now = new Date()
+    const before = getBudgetStatuses(d, now)
+    const next = mutate(d)
+    alerts = budgetLevelChanges(before, getBudgetStatuses(next, now))
+    return next
+  })
+  return alerts
+}
+
+const byDateDesc = (a: Transaction, b: Transaction) => b.date.localeCompare(a.date)
 
 export type NewTransaction = Omit<Transaction, "id">
 
-export function addTransaction(input: NewTransaction): Transaction {
+export function addTransaction(input: NewTransaction): { tx: Transaction; alerts: BudgetStatus[] } {
+  const amountError = validateAmount(input.amount)
+  if (amountError) throw new FinanceError(amountError)
   const tx: Transaction = { ...input, id: createId("tx") }
-  update((d) => ({
+  const alerts = updateWithBudgetCheck((d) => ({ ...d, transactions: [tx, ...d.transactions].sort(byDateDesc) }))
+  return { tx, alerts }
+}
+
+export function updateTransaction(id: string, patch: Partial<NewTransaction>): BudgetStatus[] {
+  if (patch.amount !== undefined) {
+    const amountError = validateAmount(patch.amount)
+    if (amountError) throw new FinanceError(amountError)
+  }
+  return updateWithBudgetCheck((d) => ({
     ...d,
-    transactions: [tx, ...d.transactions].sort((a, b) => b.date.localeCompare(a.date)),
+    transactions: d.transactions.map((t) => (t.id === id ? { ...t, ...patch, id } : t)).sort(byDateDesc),
   }))
-  return tx
 }
 
 export function deleteTransaction(id: string): () => void {
@@ -126,11 +198,157 @@ export function deleteTransaction(id: string): () => void {
     if (!removed) return
     const tx = removed
     update((d) =>
-      d.transactions.some((t) => t.id === tx.id)
-        ? d
-        : { ...d, transactions: [tx, ...d.transactions].sort((a, b) => b.date.localeCompare(a.date)) },
+      d.transactions.some((t) => t.id === tx.id) ? d : { ...d, transactions: [tx, ...d.transactions].sort(byDateDesc) },
     )
   }
+}
+
+export interface NewTransfer {
+  fromAccountId: string
+  toAccountId: string
+  amount: number
+  date: string
+  title: string
+}
+
+/**
+ * Records a transfer as ONE transaction that debits the source and credits
+ * the destination, so both balances always change together (atomically).
+ * Validation runs against the latest state inside the same update.
+ */
+export function saveTransfer(input: NewTransfer, editId?: string): Transaction {
+  let saved: Transaction | undefined
+  update((d) => {
+    const error = validateTransfer(d, { ...input, excludeId: editId })
+    if (error) throw new FinanceError(error)
+    const tx: Transaction = {
+      id: editId ?? createId("tr"),
+      title: input.title,
+      amount: input.amount,
+      type: "transfer",
+      category: "transfer",
+      date: input.date,
+      accountId: input.fromAccountId,
+      toAccountId: input.toAccountId,
+    }
+    saved = tx
+    const rest = editId ? d.transactions.filter((t) => t.id !== editId) : d.transactions
+    return { ...d, transactions: [tx, ...rest].sort(byDateDesc) }
+  })
+  return saved!
+}
+
+/* ------------------------------ Accounts ----------------------------- */
+
+export interface AccountInput {
+  name: string
+  institution?: string
+  type: Account["type"]
+  currency: Account["currency"]
+  /** Desired current balance */
+  balance: number
+}
+
+export function addAccount(input: AccountInput): Account {
+  const account: Account = {
+    id: createId("acc"),
+    name: input.name,
+    institution: input.institution,
+    type: input.type,
+    currency: input.currency,
+    openingBalance: input.balance,
+    createdAt: new Date().toISOString(),
+  }
+  update((d) => ({ ...d, accounts: [...d.accounts, account] }))
+  return account
+}
+
+/** Editing the balance adjusts the opening balance; history stays intact. */
+export function updateAccount(id: string, input: AccountInput) {
+  update((d) => ({
+    ...d,
+    accounts: d.accounts.map((a) =>
+      a.id === id
+        ? {
+            ...a,
+            name: input.name,
+            institution: input.institution,
+            type: input.type,
+            currency: input.currency,
+            openingBalance: openingBalanceFor(id, input.balance, d.transactions),
+          }
+        : a,
+    ),
+  }))
+}
+
+/** Deletes an account together with its transactions; returns an undo. */
+export function deleteAccount(id: string): () => void {
+  let snapshot: { account: Account; index: number; transactions: Transaction[] } | undefined
+  update((d) => {
+    const index = d.accounts.findIndex((a) => a.id === id)
+    if (index === -1) return d
+    const related = d.transactions.filter((t) => t.accountId === id || t.toAccountId === id)
+    snapshot = { account: d.accounts[index], index, transactions: related }
+    return {
+      ...d,
+      accounts: d.accounts.filter((a) => a.id !== id),
+      transactions: d.transactions.filter((t) => t.accountId !== id && t.toAccountId !== id),
+    }
+  })
+  return () => {
+    if (!snapshot) return
+    const { account, index, transactions } = snapshot
+    update((d) => {
+      if (d.accounts.some((a) => a.id === account.id)) return d
+      const accounts = [...d.accounts]
+      accounts.splice(Math.min(index, accounts.length), 0, account)
+      const ids = new Set(d.transactions.map((t) => t.id))
+      return {
+        ...d,
+        accounts,
+        transactions: [...d.transactions, ...transactions.filter((t) => !ids.has(t.id))].sort(byDateDesc),
+      }
+    })
+  }
+}
+
+/* ------------------------------ Budgets ------------------------------ */
+
+export function setMonthlyBudget(limit: number) {
+  update((d) => ({ ...d, profile: { ...d.profile, monthlyBudget: Math.max(0, Math.round(limit)) } }))
+}
+
+export function setCategoryBudget(category: ExpenseCategory, limit: number) {
+  const amountError = validateAmount(limit)
+  if (amountError) throw new FinanceError(amountError)
+  update((d) => {
+    const exists = d.budgets.some((b) => b.category === category)
+    const budgets: CategoryBudget[] = exists
+      ? d.budgets.map((b) => (b.category === category ? { category, limit } : b))
+      : [...d.budgets, { category, limit }]
+    return { ...d, budgets }
+  })
+}
+
+export function removeCategoryBudget(category: ExpenseCategory): () => void {
+  let removed: CategoryBudget | undefined
+  update((d) => {
+    removed = d.budgets.find((b) => b.category === category)
+    return { ...d, budgets: d.budgets.filter((b) => b.category !== category) }
+  })
+  return () => {
+    if (!removed) return
+    const budget = removed
+    update((d) => (d.budgets.some((b) => b.category === budget.category) ? d : { ...d, budgets: [...d.budgets, budget] }))
+  }
+}
+
+/* --------------------------- Notifications --------------------------- */
+
+export function pushNotification(input: Omit<AppNotification, "id" | "createdAt" | "read">) {
+  const notification: AppNotification = { ...input, id: createId("notif"), createdAt: new Date().toISOString(), read: false }
+  update((d) => ({ ...d, notifications: [notification, ...d.notifications].slice(0, 30) }))
 }
 
 /* ------------------------------- Events ------------------------------ */

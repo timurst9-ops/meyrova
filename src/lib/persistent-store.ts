@@ -35,7 +35,12 @@ export function createPersistentStore<T>(options: {
       const raw = window.localStorage.getItem(key)
       if (raw) {
         const parsed = parse(JSON.parse(raw))
-        if (parsed !== null) return parsed
+        if (parsed !== null) {
+          // Persist migrations (parse may upgrade an older shape).
+          const serialized = JSON.stringify(parsed)
+          if (serialized !== raw) window.localStorage.setItem(key, serialized)
+          return parsed
+        }
       }
     } catch {
       // Corrupted JSON — fall through to a fresh seed.

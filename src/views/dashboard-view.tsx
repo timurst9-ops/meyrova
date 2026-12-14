@@ -14,12 +14,12 @@ import { useAppData } from "@/hooks/use-app-data"
 import { useNow } from "@/hooks/use-now"
 import {
   getDailyProgress,
-  getMonthSummary,
   getProductivityStats,
   getTodayEvents,
   getTodayTasks,
   getUpcomingEvents,
 } from "@/lib/selectors"
+import { getMonthSummary } from "@/lib/finance"
 
 function DashboardSkeleton() {
   return (
@@ -40,7 +40,7 @@ export function DashboardView() {
 
   const todayTasks = getTodayTasks(data.tasks, now)
   const todayEvents = getTodayEvents(data.events, now)
-  const summary = getMonthSummary(data.transactions, now, data.profile.monthlyBudget)
+  const summary = getMonthSummary(data, now)
 
   return (
     <div className="grid gap-4 md:grid-cols-12 lg:gap-5">

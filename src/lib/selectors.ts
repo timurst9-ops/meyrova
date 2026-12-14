@@ -1,21 +1,15 @@
 import {
   addMinutes,
   differenceInCalendarDays,
-  eachDayOfInterval,
-  isSameMonth,
   startOfDay,
-  startOfMonth,
   startOfWeek,
   subDays,
-  subMonths,
 } from "date-fns"
 import type {
   AppData,
   CalendarEvent,
-  ExpenseCategory,
   Task,
   TaskPriority,
-  Transaction,
 } from "@/types"
 import { combineDateTime, fromDateKey, toDateKey } from "./dates"
 
@@ -104,70 +98,6 @@ export function groupEventsByDay(events: CalendarEvent[]): [string, CalendarEven
     groups.set(key, [...(groups.get(key) ?? []), event])
   }
   return [...groups.entries()]
-}
-
-/* ------------------------------- Finance ----------------------------- */
-
-export interface MonthSummary {
-  income: number
-  expenses: number
-  balance: number
-  prevIncome: number
-  prevExpenses: number
-  savingsRate: number
-  budgetUsed: number
-  byCategory: { category: ExpenseCategory; amount: number }[]
-  daily: { day: string; label: number; amount: number }[]
-}
-
-function sumBy(list: Transaction[], type: Transaction["type"]) {
-  return list.filter((t) => t.type === type).reduce((acc, t) => acc + t.amount, 0)
-}
-
-export function getMonthSummary(transactions: Transaction[], now: Date, budget: number): MonthSummary {
-  const prevMonth = subMonths(now, 1)
-  const current = transactions.filter((t) => isSameMonth(new Date(t.date), now))
-  const previous = transactions.filter((t) => isSameMonth(new Date(t.date), prevMonth))
-
-  const income = sumBy(current, "income")
-  const expenses = sumBy(current, "expense")
-
-  const categoryTotals = new Map<ExpenseCategory, number>()
-  for (const t of current) {
-    if (t.type !== "expense") continue
-    const cat = t.category as ExpenseCategory
-    categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + t.amount)
-  }
-
-  const dailyTotals = new Map<string, number>()
-  for (const t of current) {
-    if (t.type !== "expense") continue
-    const key = toDateKey(new Date(t.date))
-    dailyTotals.set(key, (dailyTotals.get(key) ?? 0) + t.amount)
-  }
-  const daily = eachDayOfInterval({ start: startOfMonth(now), end: startOfDay(now) }).map((d) => {
-    const key = toDateKey(d)
-    return { day: key, label: d.getDate(), amount: dailyTotals.get(key) ?? 0 }
-  })
-
-  return {
-    income,
-    expenses,
-    balance: income - expenses,
-    prevIncome: sumBy(previous, "income"),
-    prevExpenses: sumBy(previous, "expense"),
-    savingsRate: income > 0 ? Math.round(((income - expenses) / income) * 100) : 0,
-    budgetUsed: budget > 0 ? Math.round((expenses / budget) * 100) : 0,
-    byCategory: [...categoryTotals.entries()]
-      .map(([category, amount]) => ({ category, amount }))
-      .sort((a, b) => b.amount - a.amount),
-    daily,
-  }
-}
-
-export function percentChange(current: number, previous: number): number | null {
-  if (previous === 0) return null
-  return Math.round(((current - previous) / previous) * 100)
 }
 
 /* ---------------------------- Productivity --------------------------- */

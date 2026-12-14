@@ -1,5 +1,6 @@
-import { addDays, setDate, startOfDay, startOfMonth, subDays, subMonths } from "date-fns"
+import { addDays, startOfDay, subDays } from "date-fns"
 import { toDateKey } from "@/lib/dates"
+import { buildFinance } from "./demo-finance"
 import type {
   AppData,
   AppNotification,
@@ -9,12 +10,10 @@ import type {
   Task,
   TaskCategory,
   TaskPriority,
-  Transaction,
-  TransactionCategory,
-  TransactionType,
 } from "@/types"
 
-export const DATA_VERSION = 1
+/** Bump when the stored shape changes; see migrateData() in lib/app-store.ts. */
+export const DATA_VERSION = 2
 
 /** Localised demo strings: [ru, en, uz] */
 type L = readonly [string, string, string]
@@ -130,83 +129,6 @@ function buildEvents(locale: Locale, now: Date): CalendarEvent[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* Transactions (UZS)                                                 */
-/* ------------------------------------------------------------------ */
-
-interface TxSeed {
-  title: L
-  amount: number
-  type: TransactionType
-  category: TransactionCategory
-  daysAgo: number
-  h: number
-}
-
-const CURRENT_MONTH: TxSeed[] = [
-  { title: ["Продукты — Korzinka", "Groceries — Korzinka", "Oziq-ovqat — Korzinka"], amount: 486_000, type: "expense", category: "food", daysAgo: 0, h: 9 },
-  { title: ["Такси — Yandex Go", "Taxi — Yandex Go", "Taksi — Yandex Go"], amount: 42_000, type: "expense", category: "transport", daysAgo: 0, h: 8 },
-  { title: ["Кофе и завтрак", "Coffee and breakfast", "Qahva va nonushta"], amount: 68_000, type: "expense", category: "food", daysAgo: 1, h: 9 },
-  { title: ["Коммунальные платежи", "Utility bills", "Kommunal to‘lovlar"], amount: 640_000, type: "expense", category: "utilities", daysAgo: 2, h: 18 },
-  { title: ["Заказ на Uzum Market", "Uzum Market order", "Uzum Market buyurtmasi"], amount: 1_250_000, type: "expense", category: "shopping", daysAgo: 3, h: 21 },
-  { title: ["Аптека", "Pharmacy", "Dorixona"], amount: 156_000, type: "expense", category: "health", daysAgo: 4, h: 17 },
-  { title: ["Фриланс-проект: лендинг", "Freelance project: landing page", "Frilans loyiha: landing sahifa"], amount: 4_200_000, type: "income", category: "freelance", daysAgo: 5, h: 15 },
-  { title: ["Кино", "Cinema", "Kino"], amount: 120_000, type: "expense", category: "entertainment", daysAgo: 6, h: 20 },
-  { title: ["Ресторан", "Restaurant", "Restoran"], amount: 380_000, type: "expense", category: "food", daysAgo: 7, h: 20 },
-  { title: ["Заправка", "Fuel", "Yoqilg‘i"], amount: 280_000, type: "expense", category: "transport", daysAgo: 8, h: 8 },
-  { title: ["Абонемент в спортзал", "Gym membership", "Sport zali abonementi"], amount: 450_000, type: "expense", category: "health", daysAgo: 9, h: 19 },
-  { title: ["Курсы английского", "English courses", "Ingliz tili kurslari"], amount: 900_000, type: "expense", category: "education", daysAgo: 10, h: 12 },
-  { title: ["Продукты — Makro", "Groceries — Makro", "Oziq-ovqat — Makro"], amount: 520_000, type: "expense", category: "food", daysAgo: 11, h: 19 },
-  { title: ["Мобильная связь", "Mobile plan", "Mobil aloqa"], amount: 99_000, type: "expense", category: "utilities", daysAgo: 12, h: 10 },
-]
-
-const PREVIOUS_MONTH: { title: L; amount: number; type: TransactionType; category: TransactionCategory; day: number }[] = [
-  { title: ["Зарплата", "Salary", "Maosh"], amount: 18_500_000, type: "income", category: "salary", day: 1 },
-  { title: ["Фриланс-проект", "Freelance project", "Frilans loyiha"], amount: 2_800_000, type: "income", category: "freelance", day: 18 },
-  { title: ["Продукты", "Groceries", "Oziq-ovqat"], amount: 2_150_000, type: "expense", category: "food", day: 6 },
-  { title: ["Коммунальные платежи", "Utility bills", "Kommunal to‘lovlar"], amount: 610_000, type: "expense", category: "utilities", day: 10 },
-  { title: ["Покупки одежды", "Clothes shopping", "Kiyim xaridi"], amount: 1_900_000, type: "expense", category: "shopping", day: 14 },
-  { title: ["Транспорт", "Transport", "Transport"], amount: 540_000, type: "expense", category: "transport", day: 20 },
-  { title: ["Развлечения", "Entertainment", "Ko‘ngilochar"], amount: 720_000, type: "expense", category: "entertainment", day: 24 },
-  { title: ["Курсы английского", "English courses", "Ingliz tili kurslari"], amount: 900_000, type: "expense", category: "education", day: 11 },
-  { title: ["Здоровье", "Health", "Salomatlik"], amount: 480_000, type: "expense", category: "health", day: 27 },
-]
-
-function buildTransactions(locale: Locale, now: Date): Transaction[] {
-  const monthStart = startOfMonth(now)
-  const maxDaysAgo = now.getDate() - 1
-  const current = CURRENT_MONTH.map<Transaction>((seed, i) => {
-    const day = subDays(startOfDay(now), Math.min(seed.daysAgo, maxDaysAgo))
-    const date = at(day, seed.h)
-    return {
-      id: `tx_demo_${i}`,
-      title: pick(seed.title, locale),
-      amount: seed.amount,
-      type: seed.type,
-      category: seed.category,
-      date: new Date(Math.min(date.getTime(), now.getTime())).toISOString(),
-    }
-  })
-  const salary: Transaction = {
-    id: "tx_demo_salary",
-    title: pick(["Зарплата", "Salary", "Maosh"], locale),
-    amount: 18_500_000,
-    type: "income",
-    category: "salary",
-    date: at(monthStart, 10).getTime() > now.getTime() ? now.toISOString() : at(monthStart, 10).toISOString(),
-  }
-  const prevMonth = subMonths(monthStart, 1)
-  const previous = PREVIOUS_MONTH.map<Transaction>((seed, i) => ({
-    id: `tx_prev_${i}`,
-    title: pick(seed.title, locale),
-    amount: seed.amount,
-    type: seed.type,
-    category: seed.category,
-    date: at(setDate(prevMonth, Math.min(seed.day, 28)), 12).toISOString(),
-  }))
-  return [...current, salary, ...previous].sort((a, b) => b.date.localeCompare(a.date))
-}
-
-/* ------------------------------------------------------------------ */
 /* Notifications & focus                                              */
 /* ------------------------------------------------------------------ */
 
@@ -231,8 +153,8 @@ function buildNotifications(locale: Locale, now: Date): AppNotification[] {
     {
       kind: "finance",
       title: ["Бюджет месяца", "Monthly budget", "Oylik byudjet"],
-      body: ["Расходы на покупки выше обычного на 18%", "Shopping spend is 18% above usual", "Xaridlarga xarajat odatdagidan 18% yuqori"],
-      href: "/finance",
+      body: ["Лимит на «Покупки» превышен — проверьте бюджеты", "The “Shopping” limit is exceeded — check your budgets", "«Xaridlar» limiti oshdi — byudjetlarni tekshiring"],
+      href: "/finance/budgets",
       minutesAgo: 60 * 5,
       read: false,
     },
@@ -265,12 +187,13 @@ export function createDemoData(locale: Locale, now: Date = new Date()): AppData 
   return {
     version: DATA_VERSION,
     profile: {
-      name: pick(["Тимур", "Timur", "Timur"], locale),
+      // Fictional demo persona — the public demo contains no real personal data.
+      name: pick(["Амир", "Amir", "Amir"], locale),
       email: "demo@meyrova.app",
-      monthlyBudget: 12_000_000,
+      monthlyBudget: 16_000_000,
     },
     tasks: buildTasks(locale, now),
-    transactions: buildTransactions(locale, now),
+    ...buildFinance(locale, now),
     events: buildEvents(locale, now),
     notifications: buildNotifications(locale, now),
     chat: [],

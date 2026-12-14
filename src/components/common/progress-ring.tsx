@@ -9,9 +9,11 @@ interface ProgressRingProps {
   stroke?: number
   children?: ReactNode
   label: string
+  /** Solid stroke colour instead of the brand gradient */
+  color?: string
 }
 
-export function ProgressRing({ value, size = 120, stroke = 10, children, label }: ProgressRingProps) {
+export function ProgressRing({ value, size = 120, stroke = 10, children, label, color }: ProgressRingProps) {
   const radius = (size - stroke) / 2
   const circumference = 2 * Math.PI * radius
   const offset = circumference * (1 - Math.min(100, Math.max(0, value)) / 100)
@@ -39,7 +41,7 @@ export function ProgressRing({ value, size = 120, stroke = 10, children, label }
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="url(#ring-gradient)"
+          stroke={color ?? "url(#ring-gradient)"}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}

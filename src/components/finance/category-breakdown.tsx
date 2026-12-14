@@ -5,9 +5,9 @@ import { Cell, Pie, PieChart } from "recharts"
 import { useI18n } from "@/i18n/use-i18n"
 import { BREAKDOWN_COLORS } from "@/lib/categories"
 import { formatCompact, formatMoney } from "@/lib/format"
-import type { MonthSummary } from "@/lib/selectors"
+import type { MonthSummary } from "@/lib/finance"
 
-export function CategoryBreakdown({ summary }: { summary: MonthSummary }) {
+export function CategoryBreakdown({ summary }: { summary: Pick<MonthSummary, "byCategory" | "expenses"> }) {
   const { t, locale } = useI18n()
   const top = summary.byCategory.slice(0, 5)
   const rest = summary.byCategory.slice(5).reduce((acc, c) => acc + c.amount, 0)
@@ -49,10 +49,10 @@ export function CategoryBreakdown({ summary }: { summary: MonthSummary }) {
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="size-2 shrink-0 rounded-full" style={{ background: BREAKDOWN_COLORS[i % BREAKDOWN_COLORS.length] }} aria-hidden />
-                  <span className="truncate">{row.label}</span>
+                  <span className="truncate" title={row.label}>{row.label}</span>
                 </span>
-                <span className="shrink-0 text-muted-foreground tabular-nums">
-                  {formatMoney(row.amount, locale)} · {pct}%
+                <span className="shrink-0 text-muted-foreground tabular-nums" title={formatMoney(row.amount, locale)}>
+                  {formatCompact(row.amount, locale)} · {pct}%
                 </span>
               </div>
               <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>

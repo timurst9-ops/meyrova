@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { useI18n } from "@/i18n/use-i18n"
 import { formatMoney } from "@/lib/format"
-import { percentChange, type MonthSummary } from "@/lib/selectors"
+import { percentChange, type MonthSummary } from "@/lib/finance"
 import { cn } from "@/lib/utils"
 
 export function FinanceOverviewWidget({ summary, budget }: { summary: MonthSummary; budget: number }) {

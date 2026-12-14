@@ -5,7 +5,7 @@ import { ChartBox } from "@/components/common/chart-box"
 import { useI18n } from "@/i18n/use-i18n"
 import { fromDateKey } from "@/lib/dates"
 import { formatCompact, formatDate, formatMoney } from "@/lib/format"
-import type { MonthSummary } from "@/lib/selectors"
+import type { MonthSummary } from "@/lib/finance"
 
 export function SpendingChart({ daily, height = 180 }: { daily: MonthSummary["daily"]; height?: number }) {
   const { locale, t } = useI18n()

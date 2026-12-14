@@ -1,6 +1,6 @@
 import { format, isToday, isTomorrow, isYesterday } from "date-fns"
 import { LOCALE_META } from "@/i18n"
-import type { Locale } from "@/types"
+import type { CurrencyCode, Locale } from "@/types"
 
 const CURRENCY_SUFFIX: Record<Locale, string> = { ru: "сум", en: "UZS", uz: "so‘m" }
 
@@ -21,10 +21,18 @@ export function formatNumber(value: number, locale: Locale): string {
   return nf(locale).format(value)
 }
 
-/** 12 500 000 сум / 12,500,000 UZS / 12 500 000 so‘m */
-export function formatMoney(amount: number, locale: Locale, opts: { signed?: boolean } = {}): string {
+export function currencyLabel(currency: CurrencyCode, locale: Locale): string {
+  return currency === "UZS" ? CURRENCY_SUFFIX[locale] : currency
+}
+
+/** 12 500 000 сум / 12,500,000 UZS / 12 500 000 so‘m / 1 250 USD */
+export function formatMoney(
+  amount: number,
+  locale: Locale,
+  opts: { signed?: boolean; currency?: CurrencyCode } = {},
+): string {
   const sign = opts.signed ? (amount > 0 ? "+" : amount < 0 ? "−" : "") : amount < 0 ? "−" : ""
-  return `${sign}${nf(locale).format(Math.abs(amount))} ${CURRENCY_SUFFIX[locale]}`
+  return `${sign}${nf(locale).format(Math.abs(amount))} ${currencyLabel(opts.currency ?? "UZS", locale)}`
 }
 
 const COMPACT: Record<Locale, { m: string; k: string }> = {

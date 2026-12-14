@@ -1,14 +1,17 @@
 import {
+  ArrowLeftRight,
   Banknote,
   BookOpen,
   Briefcase,
   Car,
   Coins,
+  CreditCard,
   Film,
   Gift,
   GraduationCap,
   Heart,
   House,
+  Landmark,
   Laptop,
   Package,
   Pill,
@@ -17,17 +20,20 @@ import {
   Users,
   Utensils,
   Video,
+  Wallet,
   Zap,
+  Smartphone,
   type LucideIcon,
 } from "lucide-react"
 import type {
+  AccountType,
+  EntryType,
   EventCategory,
   ExpenseCategory,
   IncomeCategory,
   TaskCategory,
   TaskPriority,
   TransactionCategory,
-  TransactionType,
 } from "@/types"
 
 export const TASK_CATEGORIES: TaskCategory[] = ["work", "personal", "health", "learning", "home"]
@@ -45,7 +51,7 @@ export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   "other_expense",
 ]
 
-export function categoriesFor(type: TransactionType): TransactionCategory[] {
+export function categoriesFor(type: EntryType): TransactionCategory[] {
   return type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES
 }
 
@@ -84,6 +90,16 @@ export const TRANSACTION_CATEGORY_STYLE: Record<TransactionCategory, { icon: Luc
   entertainment: { icon: Film, color: "var(--chart-2)" },
   education: { icon: BookOpen, color: "var(--chart-4)" },
   other_expense: { icon: Package, color: "var(--muted-foreground)" },
+  transfer: { icon: ArrowLeftRight, color: "var(--chart-1)" },
+}
+
+export const ACCOUNT_TYPES: AccountType[] = ["card", "cash", "savings", "wallet"]
+
+export const ACCOUNT_TYPE_STYLE: Record<AccountType, { icon: LucideIcon; color: string }> = {
+  card: { icon: CreditCard, color: "var(--chart-1)" },
+  cash: { icon: Wallet, color: "var(--chart-3)" },
+  savings: { icon: Landmark, color: "var(--chart-4)" },
+  wallet: { icon: Smartphone, color: "var(--chart-2)" },
 }
 
 /** Distinct colours for the category breakdown (ordered by size). */

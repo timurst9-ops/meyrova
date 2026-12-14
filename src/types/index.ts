@@ -19,7 +19,10 @@ export interface Task {
   completedAt?: string
 }
 
-export type TransactionType = "income" | "expense"
+/** "transfer" moves money between own accounts and is never income or expense. */
+export type TransactionType = "income" | "expense" | "transfer"
+/** Types a user records as an entry (transfers have their own flow). */
+export type EntryType = Exclude<TransactionType, "transfer">
 export type IncomeCategory = "salary" | "freelance" | "gift" | "other_income"
 export type ExpenseCategory =
   | "food"
@@ -30,17 +33,45 @@ export type ExpenseCategory =
   | "entertainment"
   | "education"
   | "other_expense"
-export type TransactionCategory = IncomeCategory | ExpenseCategory
+export type TransactionCategory = IncomeCategory | ExpenseCategory | "transfer"
+
+export type CurrencyCode = "UZS" | "USD" | "EUR"
+export type AccountType = "card" | "cash" | "savings" | "wallet"
+
+export interface Account {
+  id: string
+  name: string
+  /** Fictional institution name (demo only — no real bank integration). */
+  institution?: string
+  type: AccountType
+  currency: CurrencyCode
+  /**
+   * Balance before any recorded transaction. The current balance is always
+   * derived: opening + income − expenses ± transfers (see lib/finance.ts).
+   */
+  openingBalance: number
+  createdAt: string
+}
+
+/** Monthly spending limit for one expense category, in UZS. */
+export interface CategoryBudget {
+  category: ExpenseCategory
+  limit: number
+}
 
 export interface Transaction {
   id: string
   title: string
-  /** Always positive, in UZS */
+  /** Always positive, in the currency of the source account */
   amount: number
   type: TransactionType
   category: TransactionCategory
   /** ISO date-time */
   date: string
+  /** Source account (for income: the receiving account) */
+  accountId: string
+  /** Destination account — transfers only */
+  toAccountId?: string
 }
 
 export type EventCategory = "meeting" | "personal" | "health" | "family"
@@ -84,7 +115,9 @@ export interface AppData {
   version: number
   profile: Profile
   tasks: Task[]
+  accounts: Account[]
   transactions: Transaction[]
+  budgets: CategoryBudget[]
   events: CalendarEvent[]
   notifications: AppNotification[]
   chat: ChatMessage[]

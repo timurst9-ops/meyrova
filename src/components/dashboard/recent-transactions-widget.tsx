@@ -55,7 +55,7 @@ export function RecentTransactionsWidget({ transactions }: { transactions: Trans
         <ul className="-mx-2 flex flex-col">
           <AnimatePresence initial={false}>
             {transactions.map((tx) => (
-              <TransactionItem key={tx.id} tx={tx} deletable />
+              <TransactionItem key={tx.id} tx={tx} editable />
             ))}
           </AnimatePresence>
         </ul>
